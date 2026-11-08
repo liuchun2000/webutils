@@ -1,0 +1,14 @@
+bin/
+# 编译产物
+/webutils
+.idea/
+web/node_modules/
+web/dist/*
+!web/dist/index.html
+*.tmp
+.DS_Store
+.workbuddy
+# 本地安装缓存（沙箱环境下产生的）
+.npm-cache/
+.pnpm-store/
+_stale_node_modules/

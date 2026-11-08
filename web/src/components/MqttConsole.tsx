@@ -1,0 +1,110 @@
+import { useState } from 'react'
+import { useApp } from '../store'
+
+const inputClass = 'h-9 rounded border border-zinc-300 bg-white px-2 text-sm outline-none focus:border-teal-700'
+const primaryClass = 'h-9 rounded bg-teal-800 px-3 text-sm font-medium text-white hover:bg-teal-900 disabled:opacity-50'
+type Subscription = { topic: string; qos: number }
+
+export default function MqttConsole() {
+  const createSession = useApp((s) => s.createSession)
+  const sendSession = useApp((s) => s.sendSession)
+  const closeSession = useApp((s) => s.closeSession)
+  const activeSessionId = useApp((s) => s.activeSessionId)
+  const messages = useApp((s) => s.mqttMessages)
+  const clearMessages = useApp((s) => s.clearMqttMessages)
+  const [url, setUrl] = useState('mqtt://127.0.0.1:1883')
+  const [version, setVersion] = useState('3.1.1')
+  const [clientId, setClientId] = useState('webutils-client')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [skipTlsVerify, setSkipTlsVerify] = useState(false)
+  const [willEnabled, setWillEnabled] = useState(false)
+  const [willTopic, setWillTopic] = useState('')
+  const [willPayload, setWillPayload] = useState('')
+  const [willQos, setWillQos] = useState('0')
+  const [willRetain, setWillRetain] = useState(false)
+  const [subscribeTopic, setSubscribeTopic] = useState('')
+  const [publishTopic, setPublishTopic] = useState('')
+  const [payload, setPayload] = useState('')
+  const [subscribeQos, setSubscribeQos] = useState('0')
+  const [publishQos, setPublishQos] = useState('0')
+  const [publishRetain, setPublishRetain] = useState(false)
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([])
+  const [error, setError] = useState('')
+  const connected = Boolean(activeSessionId)
+
+  const send = async (action: string, extra: Record<string, unknown> = {}) => {
+    if (!activeSessionId) return
+    try { await sendSession(activeSessionId, { action, ...extra }); setError('') }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+  const connect = async () => {
+    setError('')
+    try { await createSession('mqtt', { url, version, clientId, username, password, skipTlsVerify, willEnabled, willTopic, willPayload, willQos: Number(willQos), willRetain }); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+  const disconnect = async () => {
+    if (!activeSessionId) return
+    try { await closeSession(activeSessionId); setSubscriptions([]) }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+  const subscribe = async () => {
+    const value = subscribeTopic.trim()
+    if (!value) return
+    const qos = Number(subscribeQos)
+    await send('subscribe', { topic: value, subscribeQos: qos })
+    setSubscriptions((items) => items.some(item => item.topic === value) ? items.map(item => item.topic === value ? { topic: value, qos } : item) : [...items, { topic: value, qos }])
+  }
+  const unsubscribe = async (value: string) => {
+    await send('unsubscribe', { topic: value }); setSubscriptions((items) => items.filter((item) => item.topic !== value))
+  }
+  const publish = async () => {
+    if (!publishTopic.trim()) return
+    await send('publish', { topic: publishTopic.trim(), payload, publishQos: Number(publishQos), retain: publishRetain });
+  }
+
+  return <div className="flex min-h-0 flex-1 flex-col gap-3">
+    <section className="border border-zinc-200 bg-white p-3">
+      <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-medium text-zinc-700">MQTT 客户端</h2><span className={`text-xs ${connected ? 'text-emerald-700' : 'text-zinc-400'}`}>{connected ? '已连接' : '未连接'}</span></div>
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label="Broker 地址"><input disabled={connected} value={url} onChange={e => setUrl(e.target.value)} placeholder="mqtt:// 或 mqtts://" className={`${inputClass} w-72`} /></Field>
+        <Field label="协议版本"><select disabled={connected} value={version} onChange={e => setVersion(e.target.value)} className={inputClass}><option value="3.1">3.1</option><option value="3.1.1">3.1.1</option><option value="5.0">5.0</option></select></Field>
+        <Field label="Client ID"><input disabled={connected} value={clientId} onChange={e => setClientId(e.target.value)} className={`${inputClass} w-40`} /></Field>
+        <Field label="用户名"><input disabled={connected} value={username} onChange={e => setUsername(e.target.value)} className={`${inputClass} w-32`} /></Field>
+        <Field label="密码"><input disabled={connected} type="password" value={password} onChange={e => setPassword(e.target.value)} className={`${inputClass} w-32`} /></Field>
+        <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input disabled={connected} type="checkbox" checked={skipTlsVerify} onChange={e => setSkipTlsVerify(e.target.checked)} />跳过 TLS 校验</label>
+        <button onClick={connected ? disconnect : connect} className={primaryClass}>{connected ? '断开' : '连接'}</button>
+      </div>
+      <details className="mt-3 text-xs text-zinc-600">
+        <summary className="cursor-pointer">遗嘱消息（可选）</summary>
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <label className="flex h-9 items-center gap-1.5 px-1"><input disabled={connected} type="checkbox" checked={willEnabled} onChange={e => setWillEnabled(e.target.checked)} />启用</label>
+          <Field label="遗嘱主题"><input disabled={connected || !willEnabled} value={willTopic} onChange={e => setWillTopic(e.target.value)} className={`${inputClass} w-56`} /></Field>
+          <Field label="遗嘱 QoS"><select disabled={connected || !willEnabled} value={willQos} onChange={e => setWillQos(e.target.value)} className={inputClass}><option value="0">QoS 0</option><option value="1">QoS 1</option><option value="2">QoS 2</option></select></Field>
+          <label className="flex h-9 items-center gap-1.5 px-1"><input disabled={connected || !willEnabled} type="checkbox" checked={willRetain} onChange={e => setWillRetain(e.target.checked)} />遗嘱 Retain</label>
+          <Field label="遗嘱内容"><input disabled={connected || !willEnabled} value={willPayload} onChange={e => setWillPayload(e.target.value)} className={`${inputClass} w-72`} /></Field>
+        </div>
+      </details>
+      {error && <div className="mt-2 text-xs text-red-700">{error}</div>}
+    </section>
+
+    <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
+      <aside className="flex min-h-[150px] flex-col border border-zinc-200 bg-white lg:w-64 lg:flex-none">
+        <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs text-zinc-600"><span>订阅</span><button onClick={() => setSubscriptions([])} className="hover:text-zinc-900">清空</button></div>
+        <div className="min-h-0 flex-1 overflow-auto p-2">{subscriptions.map(item => <div key={item.topic} className="mb-1 flex items-center justify-between rounded bg-zinc-100 px-2 py-1.5 text-xs"><span className="min-w-0 truncate">{item.topic}<span className="ml-2 text-zinc-500">QoS {item.qos}</span></span><button disabled={!connected} onClick={() => unsubscribe(item.topic)} className="ml-2 text-zinc-500 hover:text-red-700">×</button></div>)}{subscriptions.length === 0 && <span className="text-xs text-zinc-400">暂无订阅</span>}</div>
+        <div className="border-t border-zinc-200 p-2"><input disabled={!connected} value={subscribeTopic} onChange={e => setSubscribeTopic(e.target.value)} onKeyDown={e => e.key === 'Enter' && subscribe()} placeholder="输入主题后订阅" className={`${inputClass} w-full text-xs`} /><div className="mt-2 flex gap-2"><select disabled={!connected} value={subscribeQos} onChange={e => setSubscribeQos(e.target.value)} className={`${inputClass} min-w-0 flex-1`}><option value="0">订阅 QoS 0</option><option value="1">订阅 QoS 1</option><option value="2">订阅 QoS 2</option></select><button disabled={!connected || !subscribeTopic.trim()} onClick={subscribe} className={primaryClass}>订阅</button></div></div>
+      </aside>
+
+      <section className="flex min-h-0 flex-1 flex-col overflow-hidden border border-zinc-200 bg-white">
+        <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs text-zinc-600"><span>消息 ({messages.length})</span><button onClick={clearMessages} className="hover:text-zinc-900">清空</button></div>
+        <div className="min-h-0 flex-1 overflow-auto bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100">
+          {messages.map(item => <div key={item.id} className="mb-3 border-b border-zinc-800 pb-2 last:border-0"><div className="mb-1 flex flex-wrap gap-2 text-[11px] text-zinc-400"><span className={item.direction === 'out' ? 'text-sky-300' : 'text-emerald-300'}>{item.direction === 'out' ? '发送' : item.direction === 'in' ? '接收' : '系统'}</span><span>{item.time}</span>{item.topic && <span className="text-amber-300">{item.topic}</span>}{item.qos !== undefined && <span>QoS {item.qos}</span>}{item.retain && <span>Retain</span>}</div><pre className="whitespace-pre-wrap break-all">{item.payload ?? (item.connected ? `连接成功（MQTT ${item.version}）` : item.action ?? '')}</pre></div>)}
+          {messages.length === 0 && <span className="text-zinc-500">连接后等待消息</span>}
+        </div>
+        <div className="border-t border-zinc-200 p-2"><div className="mb-2 flex gap-2"><input disabled={!connected} value={publishTopic} onChange={e => setPublishTopic(e.target.value)} placeholder="主题" className={`${inputClass} min-w-0 flex-1`} /><select disabled={!connected} value={publishQos} onChange={e => setPublishQos(e.target.value)} className={inputClass}><option value="0">发布 QoS 0</option><option value="1">发布 QoS 1</option><option value="2">发布 QoS 2</option></select><label className="flex h-9 items-center gap-1 text-xs text-zinc-600"><input disabled={!connected} type="checkbox" checked={publishRetain} onChange={e => setPublishRetain(e.target.checked)} />发布 Retain</label></div><div className="flex gap-2"><textarea disabled={!connected} value={payload} onChange={e => setPayload(e.target.value)} placeholder="消息内容" className="min-h-16 min-w-0 flex-1 resize-y rounded border border-zinc-300 p-2 font-mono text-sm" /><button disabled={!connected || !publishTopic.trim()} onClick={publish} className={`${primaryClass} self-end`}>发布</button></div></div>
+      </section>
+    </div>
+  </div>
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) { return <label className="flex flex-col gap-1 text-xs text-zinc-500">{label}{children}</label> }

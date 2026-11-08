@@ -1,0 +1,149 @@
+// Package httpdriver 实现 HTTP/HTTPS 协议驱动。
+// 演示统一会话管线的第一个驱动：
+//
+//	前端 Send(JSON 请求) → 驱动发起 HTTP 请求 → 事件回推 response
+//
+// 会话持有独立的 http.Client（含 CookieJar），因此一次会话内
+// 自动保持 Cookie，模拟浏览器式的连续调试。
+package httpdriver
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"strings"
+	"time"
+
+	"webutils/internal/session"
+)
+
+type Driver struct{}
+
+func New() *Driver { return &Driver{} }
+
+func (d *Driver) Name() string { return "http" }
+
+// Request 是前端提交的请求结构。
+type Request struct {
+	Method  string            `json:"method"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Body    string            `json:"body,omitempty"`
+	Timeout int               `json:"timeoutMs,omitempty"` // 默认 30s
+}
+
+// Response 是回推给前端的响应事件数据。
+type Response struct {
+	Status    int               `json:"status"`
+	StatusText string           `json:"statusText"`
+	Headers   map[string]string `json:"headers"`
+	Body      string            `json:"body"`
+	DurationMs int64            `json:"durationMs"`
+	FinalURL  string            `json:"finalUrl"`
+}
+
+func (d *Driver) Open(_ context.Context, id string, cfg json.RawMessage, emit session.EventHandler) (session.Session, error) {
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		Jar:     jar,
+		// 调试工具：不跟随重定向，把 3xx 原样呈现给用户
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	s := &Session{id: id, client: client, emit: emit}
+	return s, nil
+}
+
+type Session struct {
+	id     string
+	client *http.Client
+	emit   session.EventHandler
+}
+
+func (s *Session) ID() string     { return s.id }
+func (s *Session) Driver() string { return "http" }
+
+func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
+	var req Request
+	if err := json.Unmarshal(data, &req); err != nil {
+		s.emitError("invalid request payload: " + err.Error())
+		return nil // 业务错误走事件通道，不作为 RPC 错误
+	}
+	if req.Method == "" {
+		req.Method = http.MethodGet
+	}
+	if req.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.Timeout)*time.Millisecond)
+		defer cancel()
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, strings.ToUpper(req.Method), req.URL, strings.NewReader(req.Body))
+	if err != nil {
+		s.emitError("build request: " + err.Error())
+		return nil
+	}
+	for k, v := range req.Headers {
+		httpReq.Header.Set(k, v)
+	}
+	if httpReq.Header.Get("User-Agent") == "" {
+		httpReq.Header.Set("User-Agent", "webutils/0.1")
+	}
+
+	start := time.Now()
+	resp, err := s.client.Do(httpReq)
+	if err != nil {
+		s.emit(session.Event{
+			SessionID: s.id, Driver: "http", Type: session.EventError,
+			Direction: "in", Time: time.Now(),
+			Data: mustJSON(map[string]string{"message": err.Error()}),
+		})
+		return nil
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20)) // 截断 4MB，防大响应撑爆前端
+	duration := time.Since(start).Milliseconds()
+
+	headers := make(map[string]string, len(resp.Header))
+	for k := range resp.Header {
+		headers[k] = strings.Join(resp.Header.Values(k), ", ")
+	}
+
+	s.emit(session.Event{
+		SessionID: s.id, Driver: "http", Type: session.EventMessage,
+		Direction: "in", Time: time.Now(),
+		Data: mustJSON(Response{
+			Status:     resp.StatusCode,
+			StatusText: resp.Status,
+			Headers:    headers,
+			Body:       string(body),
+			DurationMs: duration,
+			FinalURL:   resp.Request.URL.String(),
+		}),
+	})
+	return nil
+}
+
+func (s *Session) Close() error {
+	s.client.CloseIdleConnections()
+	return nil
+}
+
+func (s *Session) emitError(msg string) {
+	s.emit(session.Event{
+		SessionID: s.id, Driver: "http", Type: session.EventError,
+		Time: time.Now(), Data: mustJSON(map[string]string{"message": msg}),
+	})
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage(`{"message":"marshal error"}`)
+	}
+	return b
+}

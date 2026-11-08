@@ -1,0 +1,91 @@
+# webutils
+
+本地网络工具集：单二进制本地 Web 服务，浏览器访问即用，隐私数据不出本机。
+
+## 特性
+
+- 无登录，启动后浏览器打开 `http://localhost:8421/` 即可使用
+- 所有协议连接由本地服务发起，密码 / token 等敏感数据不出用户网络
+- 统一会话抽象 + 插件式协议驱动，新增协议只需实现 `session.Driver` 并在 `main.go` 注册一行
+- HTTP 调试台支持粘贴 curl、fetch / Node.js fetch 与 PowerShell 请求命令自动填充
+- 支持 TCP/UDP 端口探测、WebSocket (ws/wss) 双向交互、SSH 密码终端（可选 SOCKS5 代理）与 MQTT 3.1/3.1.1/5.0 客户端
+
+HTTP 调试台的 Header 和 Body 编辑区会随窗口高度伸展。响应显示在右侧，事件日志位于请求编辑区下方。粘贴受支持的请求命令时，会自动提取 URL、请求方法、Header 和 Body；普通文本仍按原样粘贴。
+
+顶部驱动选择器可切换协议界面。TCP 探测进行 TCP 建连；UDP 探测会发送用户指定报文并等待响应，UDP 无响应只表示结果不确定，不能据此断言端口关闭。WebSocket 提供消息和 Shell 两种交互风格，右侧面板记录最近 1000 条应用层收发帧（方向、时间、大小、文本或二进制 Base64 内容），包括心跳和控制消息；Shell 终端仍会屏蔽 ping/pong、resize 等控制消息。Shell 使用 xterm.js 转发原始按键并渲染服务端回显，默认开启本地回显（服务端也回显时可关闭），连接就绪时发送一次终端初始尺寸帧，之后忽略窗口尺寸变化。心跳周期设置为 0 可关闭；消息模式可配置是否显示心跳及响应，Shell 模式强制屏蔽，响应文本默认为 `pong`。
+
+SSH 使用 xterm.js 终端模拟器渲染 ANSI 输出并转发原始按键，默认端口为 22，支持 PTY 尺寸同步；SSH 使用密码认证，首次连接会提示服务器主机指纹，核对后填写指纹再连接；SOCKS5 代理为可选项，支持用户名/密码。
+
+MQTT 客户端支持 `mqtt://` 和 `mqtts://`，可选择 3.1、3.1.1 或 5.0，提供订阅、取消订阅、独立的订阅/发布 QoS、Retain、遗嘱消息和收发消息查看。
+
+## 快速开始
+
+```bash
+make run           # 开发运行（需先 make web 构建前端一次）
+make dev-web       # 前端热更新（Vite，/api 与 /ws 自动代理到 127.0.0.1:8421）
+make build         # 构建单文件二进制 bin/webutils（内嵌前端）
+./bin/webutils -open              # 默认端口 8421
+./bin/webutils -port 9000 -open   # 指定端口
+./bin/webutils -host 0.0.0.0      # 改绑定地址（默认仅回环）
+WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
+```
+
+启动日志会打印监听地址与数据目录（`~/.webutils`）。改前端时另开终端跑 `make dev-web`（Vite，默认 5173 端口），界面由 Vite 提供并热更新，`/api`、`/ws` 自动代理到后端，不需要重新构建 dist。
+
+### 命令行参数
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `-port` | `8421` | 监听端口，也可用环境变量 `WEBUTILS_PORT`（显式传 flag 时优先） |
+| `-host` | `127.0.0.1` | 绑定地址。改成 `0.0.0.0` 会把服务暴露到局域网，与“数据不出本机”的前提相悖 |
+| `-open` | `false` | 启动后用系统默认浏览器打开页面 |
+
+## 架构
+
+```
+浏览器 SPA ──ws──> 网关(gateway) ──> 会话管理(session.Manager) ──> 协议驱动(Driver)
+                                                      │
+                                             vault: 凭据存储(本地明文骨架)
+```
+
+- `internal/session` — 统一会话抽象：Session 接口、Event 事件流、驱动注册表
+- `internal/gateway` — WS RPC 网关：一个 WebSocket 承载所有会话的请求与事件推送
+- `internal/server` — HTTP 服务组装：`/api/info`、`/ws` 挂载与内嵌静态资源（SPA 兜底）
+- `internal/drivers/` — 协议驱动（http、tcp、udp、ws/wss、ssh、mqtt）
+- `internal/vault` — 凭据保险库骨架（当前为明文 JSON，仅打通读写管线；TODO: 接入 OS keychain / AES-GCM）
+- `web/` — React + TS + Vite 前端，构建产物由 `assets_embed.go` 内嵌进二进制
+
+## 线路协议（WS RPC）
+
+```
+客户端 → 服务端:  {"id":1,"method":"session.create","params":{"driver":"http","config":{}}}
+服务端 → 客户端:  {"id":1,"ok":true,"result":{"sessionId":"http-1"}}
+服务端推送:       {"event":"session.event","data":{...SessionEvent}}
+```
+
+已实现的 WS 方法：`ping`、`info`、`session.create`、`session.send`、`session.close`；未知方法返回 `ok:false` 与 `unknown method: xxx`。
+
+另有一个只读 HTTP 接口 `GET /api/info`，返回 `{"name":"webutils","version":"0.1.0","drivers":[...]}`，`drivers` 为已注册驱动名（字母序），适合在不建 WS 连接时探活。
+
+## 运行时行为
+
+- **会话归属**：会话绑定到创建它的 WS 连接，连接断开时该连接名下的会话全部关闭。
+- **前端重连**：WS 断开后前端每 1.5s 重连一次；界面上的会话、事件日志与帧记录在断线时清空，重连不会恢复旧会话。
+- **HTTP 驱动**：每个会话持有独立 CookieJar，一次会话内自动携带 Cookie（会话惰性创建并常驻）；不跟随 3xx 重定向，原样返回给用户查看；响应体超过 4MB 截断；默认超时 30s，RPC 请求可带 `timeoutMs` 覆盖。
+- **MQTT 驱动**：`keepAlive` 默认 60s，`cleanStart`、`keepAlive` 可通过 RPC 配置，当前界面只暴露 Broker、协议版本、Client ID、账号密码、跳过 TLS 校验与遗嘱消息。
+- **保留条数**：事件日志 500 条，WebSocket 收发帧与 MQTT 消息各 1000 条，超出后丢最旧的。
+
+## 新增一个协议驱动
+
+1. 在 `internal/drivers/<name>/` 实现 `session.Driver`（`Name()` + `Open()`）
+2. 在 `cmd/webutils/main.go` 注册一行
+3. 前端按需增加该协议的操作面板
+
+## 测试
+
+```bash
+go test ./...         # 驱动与会话层单元测试（ssh / tcp / udp / ws / mqtt / session）
+go run ./cmd/e2etest  # WS RPC 端到端冒烟测试，需服务已在 127.0.0.1:8421 运行
+```
+
+`cmd/e2etest` 的目标地址写死为 `ws://127.0.0.1:8421/ws`，改过端口时需同步修改。

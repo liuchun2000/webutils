@@ -1,0 +1,267 @@
+// Package mqttdriver 实现 MQTT 3.1、3.1.1 与 5.0 客户端驱动。
+package mqttdriver
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	paho5 "github.com/eclipse/paho.golang/autopaho"
+	paho5msg "github.com/eclipse/paho.golang/paho"
+	paho "github.com/eclipse/paho.mqtt.golang"
+	"webutils/internal/session"
+)
+
+type Driver struct{}
+
+func New() *Driver             { return &Driver{} }
+func (d *Driver) Name() string { return "mqtt" }
+
+type Config struct {
+	URL           string `json:"url"`
+	Version       string `json:"version"`
+	ClientID      string `json:"clientId"`
+	Username      string `json:"username"`
+	Password      string `json:"password"`
+	CleanStart    bool   `json:"cleanStart"`
+	KeepAlive     int    `json:"keepAlive"`
+	SkipTLSVerify bool   `json:"skipTlsVerify"`
+	WillEnabled   bool   `json:"willEnabled"`
+	WillTopic     string `json:"willTopic"`
+	WillPayload   string `json:"willPayload"`
+	WillQoS       byte   `json:"willQos"`
+	WillRetain    bool   `json:"willRetain"`
+}
+
+func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit session.EventHandler) (session.Session, error) {
+	var cfg Config
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, err
+	}
+	if cfg.URL == "" {
+		return nil, fmt.Errorf("MQTT 地址不能为空")
+	}
+	if cfg.Version == "" {
+		cfg.Version = "3.1.1"
+	}
+	if cfg.Version != "3.1" && cfg.Version != "3.1.1" && cfg.Version != "5.0" {
+		return nil, fmt.Errorf("不支持的 MQTT 版本 %q", cfg.Version)
+	}
+	if cfg.ClientID == "" {
+		cfg.ClientID = id
+	}
+	if cfg.KeepAlive <= 0 {
+		cfg.KeepAlive = 60
+	}
+	if cfg.WillEnabled {
+		if cfg.WillTopic == "" {
+			return nil, fmt.Errorf("启用遗嘱消息时主题不能为空")
+		}
+		if cfg.WillQoS > 2 {
+			return nil, fmt.Errorf("遗嘱消息 QoS 必须为 0、1 或 2")
+		}
+	}
+	if _, err := parseBrokerURL(cfg.URL); err != nil {
+		return nil, err
+	}
+	if cfg.Version == "5.0" {
+		return openV5(ctx, id, cfg, emit)
+	}
+	return openLegacy(ctx, id, cfg, emit)
+}
+
+type Session struct {
+	id        string
+	version   string
+	emit      session.EventHandler
+	legacy    paho.Client
+	v5        *paho5.ConnectionManager
+	v5Cancel  context.CancelFunc
+	closeOnce sync.Once
+}
+
+func (s *Session) ID() string     { return s.id }
+func (s *Session) Driver() string { return "mqtt" }
+
+func (s *Session) Send(ctx context.Context, raw json.RawMessage) error {
+	var p struct {
+		Action       string `json:"action"`
+		Topic        string `json:"topic"`
+		Payload      string `json:"payload"`
+		QoS          *byte  `json:"qos"` // 兼容旧版调用方
+		SubscribeQoS *byte  `json:"subscribeQos"`
+		PublishQoS   *byte  `json:"publishQos"`
+		Retain       bool   `json:"retain"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	if p.Topic == "" && p.Action != "disconnect" {
+		return fmt.Errorf("topic 不能为空")
+	}
+	switch strings.ToLower(p.Action) {
+	case "subscribe":
+		qos := qosValue(p.SubscribeQoS, p.QoS)
+		if qos > 2 {
+			return fmt.Errorf("订阅 QoS 必须为 0、1 或 2")
+		}
+		if s.version == "5.0" {
+			_, err := s.v5.Subscribe(ctx, &paho5msg.Subscribe{Subscriptions: []paho5msg.SubscribeOptions{{Topic: p.Topic, QoS: qos}}})
+			if err != nil {
+				return err
+			}
+		} else if token := s.legacy.Subscribe(p.Topic, qos, nil); token.Wait() && token.Error() != nil {
+			return token.Error()
+		}
+		s.emitJSON(session.EventMessage, "out", map[string]any{"action": "subscribe", "topic": p.Topic, "qos": qos})
+	case "unsubscribe":
+		if s.version == "5.0" {
+			_, err := s.v5.Unsubscribe(ctx, &paho5msg.Unsubscribe{Topics: []string{p.Topic}})
+			if err != nil {
+				return err
+			}
+		} else if token := s.legacy.Unsubscribe(p.Topic); token.Wait() && token.Error() != nil {
+			return token.Error()
+		}
+		s.emitJSON(session.EventMessage, "out", map[string]any{"action": "unsubscribe", "topic": p.Topic})
+	case "publish":
+		qos := qosValue(p.PublishQoS, p.QoS)
+		if qos > 2 {
+			return fmt.Errorf("发布 QoS 必须为 0、1 或 2")
+		}
+		if s.version == "5.0" {
+			_, err := s.v5.Publish(ctx, &paho5msg.Publish{Topic: p.Topic, Payload: []byte(p.Payload), QoS: qos, Retain: p.Retain})
+			if err != nil {
+				return err
+			}
+		} else if token := s.legacy.Publish(p.Topic, qos, p.Retain, p.Payload); token.Wait() && token.Error() != nil {
+			return token.Error()
+		}
+		s.emitJSON(session.EventMessage, "out", map[string]any{"action": "publish", "topic": p.Topic, "payload": p.Payload, "qos": qos, "retain": p.Retain})
+	default:
+		return fmt.Errorf("不支持的 MQTT 操作 %q", p.Action)
+	}
+	return nil
+}
+
+func (s *Session) Close() error {
+	var err error
+	s.closeOnce.Do(func() {
+		if s.version == "5.0" {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err = s.v5.Disconnect(ctx)
+			if s.v5Cancel != nil {
+				s.v5Cancel()
+			}
+		} else if s.legacy != nil && s.legacy.IsConnected() {
+			s.legacy.Disconnect(250)
+		}
+	})
+	return err
+}
+
+func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHandler) (session.Session, error) {
+	o := paho.NewClientOptions().AddBroker(cfg.URL).SetClientID(cfg.ClientID).SetUsername(cfg.Username).SetPassword(cfg.Password)
+	o.SetCleanSession(cfg.CleanStart).SetKeepAlive(time.Duration(cfg.KeepAlive) * time.Second).SetAutoReconnect(false)
+	o.SetProtocolVersion(map[string]uint{"3.1": 3, "3.1.1": 4}[cfg.Version])
+	if cfg.WillEnabled {
+		o.SetWill(cfg.WillTopic, cfg.WillPayload, cfg.WillQoS, cfg.WillRetain)
+	}
+	if u, _ := parseBrokerURL(cfg.URL); u.Scheme == "mqtts" {
+		o.SetTLSConfig(&tls.Config{InsecureSkipVerify: cfg.SkipTLSVerify, ServerName: u.Hostname()}) // #nosec G402 -- 用户显式选择跳过证书校验
+	}
+	s := &Session{id: id, version: cfg.Version, emit: emit}
+	o.SetDefaultPublishHandler(func(_ paho.Client, m paho.Message) {
+		s.emitJSON(session.EventMessage, "in", map[string]any{"topic": m.Topic(), "payload": string(m.Payload()), "qos": m.Qos(), "retain": m.Retained()})
+	})
+	o.SetConnectionLostHandler(func(_ paho.Client, err error) {
+		if err != nil {
+			s.emitError(err)
+		}
+	})
+	client := paho.NewClient(o)
+	token := client.Connect()
+	if !token.WaitTimeout(10 * time.Second) {
+		return nil, fmt.Errorf("MQTT 连接超时")
+	}
+	if err := token.Error(); err != nil {
+		return nil, err
+	}
+	s.legacy = client
+	s.emitJSON(session.EventMessage, "in", map[string]any{"connected": true, "version": cfg.Version})
+	return s, nil
+}
+
+func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandler) (session.Session, error) {
+	u, _ := parseBrokerURL(cfg.URL)
+	useTLS := u.Scheme == "mqtts"
+	var s *Session
+	cc := paho5msg.ClientConfig{ClientID: cfg.ClientID, OnPublishReceived: []func(paho5msg.PublishReceived) (bool, error){func(pr paho5msg.PublishReceived) (bool, error) {
+		if s != nil {
+			s.emitJSON(session.EventMessage, "in", map[string]any{"topic": pr.Packet.Topic, "payload": string(pr.Packet.Payload), "qos": pr.Packet.QoS, "retain": pr.Packet.Retain})
+		}
+		return true, nil
+	}}, OnClientError: func(err error) {
+		if s != nil {
+			s.emitError(err)
+		}
+	}}
+	if useTLS {
+		u.Scheme = "tls"
+	}
+	ac := paho5.ClientConfig{ServerUrls: []*url.URL{u}, KeepAlive: uint16(cfg.KeepAlive), CleanStartOnInitialConnection: cfg.CleanStart, ClientConfig: cc}
+	ac.SetUsernamePassword(cfg.Username, []byte(cfg.Password))
+	if cfg.WillEnabled {
+		ac.SetWillMessage(cfg.WillTopic, []byte(cfg.WillPayload), cfg.WillQoS, cfg.WillRetain)
+	}
+	if useTLS {
+		ac.TlsCfg = &tls.Config{InsecureSkipVerify: cfg.SkipTLSVerify, ServerName: u.Hostname()} // #nosec G402 -- 用户显式选择跳过证书校验
+	}
+	// RPC 会话创建的 ctx 会在 Open 返回后取消，MQTT 连接则应持续到 Session.Close。
+	connectionCtx, cancelConnection := context.WithCancel(context.Background())
+	cm, err := paho5.NewConnection(connectionCtx, ac)
+	if err != nil {
+		cancelConnection()
+		return nil, err
+	}
+	s = &Session{id: id, version: cfg.Version, emit: emit, v5: cm, v5Cancel: cancelConnection}
+	if err := cm.AwaitConnection(ctx); err != nil {
+		cancelConnection()
+		_ = cm.Disconnect(context.Background())
+		return nil, err
+	}
+	s.emitJSON(session.EventMessage, "in", map[string]any{"connected": true, "version": cfg.Version})
+	return s, nil
+}
+
+func parseBrokerURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "mqtt" && u.Scheme != "mqtts") {
+		return nil, fmt.Errorf("MQTT 地址必须是 mqtt://host:port 或 mqtts://host:port")
+	}
+	return u, nil
+}
+
+func (s *Session) emitJSON(typ, direction string, v any) {
+	b, _ := json.Marshal(v)
+	s.emit(session.Event{SessionID: s.id, Driver: "mqtt", Type: typ, Direction: direction, Time: time.Now(), Data: b})
+}
+func (s *Session) emitError(err error) {
+	s.emitJSON(session.EventError, "none", map[string]string{"message": err.Error()})
+}
+
+func qosValue(preferred, legacy *byte) byte {
+	if preferred != nil {
+		return *preferred
+	}
+	if legacy != nil {
+		return *legacy
+	}
+	return 0
+}
