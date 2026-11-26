@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
+import { useSavedValue } from '../lib/savedSettings'
 
 const SshTerminal = lazy(() => import('./SshTerminal'))
 
@@ -14,26 +15,27 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
   const wsFrames = useApp((s) => s.wsFrames)
   const clearStream = useApp((s) => s.clearStream)
   const clearWsFrames = useApp((s) => s.clearWsFrames)
-  const [host, setHost] = useState('127.0.0.1')
-  const [port, setPort] = useState(protocol === 'ssh' ? '22' : protocol === 'ws' ? '8080' : '80')
-  const [username, setUsername] = useState('root')
-  const [password, setPassword] = useState('')
-  const [hostKeyFingerprint, setHostKeyFingerprint] = useState('')
-  const [proxyHost, setProxyHost] = useState('')
-  const [proxyPort, setProxyPort] = useState('1080')
-  const [proxyUsername, setProxyUsername] = useState('')
-  const [proxyPassword, setProxyPassword] = useState('')
-  const [url, setUrl] = useState('ws://127.0.0.1:8080')
-  const [heartbeatMs, setHeartbeatMs] = useState('10000')
-  const [heartbeatMessage, setHeartbeatMessage] = useState('ping')
-  const [heartbeatResponse, setHeartbeatResponse] = useState('pong')
-  const [showHeartbeat, setShowHeartbeat] = useState(false)
-  const [wsLocalEcho, setWsLocalEcho] = useState(true)
-  const [wsMode, setWsMode] = useState<'message' | 'shell'>('message')
-  const [payload, setPayload] = useState('')
-  const [timeoutMs, setTimeoutMs] = useState('3000')
+  const [host, setHost] = useSavedValue(`${protocol}.host`, '127.0.0.1')
+  const [port, setPort] = useSavedValue(`${protocol}.port`, protocol === 'ssh' ? '22' : protocol === 'ws' ? '8080' : '80')
+  const [username, setUsername] = useSavedValue('ssh.username', 'root')
+  const [password, setPassword] = useSavedValue('ssh.password', '')
+  const [hostKeyFingerprint, setHostKeyFingerprint] = useSavedValue('ssh.hostKeyFingerprint', '')
+  const [proxyHost, setProxyHost] = useSavedValue('ssh.proxyHost', '')
+  const [proxyPort, setProxyPort] = useSavedValue('ssh.proxyPort', '1080')
+  const [proxyUsername, setProxyUsername] = useSavedValue('ssh.proxyUsername', '')
+  const [proxyPassword, setProxyPassword] = useSavedValue('ssh.proxyPassword', '')
+  const [url, setUrl] = useSavedValue('ws.url', 'ws://127.0.0.1:8080')
+  const [heartbeatMs, setHeartbeatMs] = useSavedValue('ws.heartbeatMs', '10000')
+  const [heartbeatMessage, setHeartbeatMessage] = useSavedValue('ws.heartbeatMessage', 'ping')
+  const [heartbeatResponse, setHeartbeatResponse] = useSavedValue('ws.heartbeatResponse', 'pong')
+  const [showHeartbeat, setShowHeartbeat] = useSavedValue('ws.showHeartbeat', false)
+  const [wsLocalEcho, setWsLocalEcho] = useSavedValue('ws.localEcho', true)
+  const [wsMode, setWsMode] = useSavedValue<'message' | 'shell'>('ws.mode', 'message')
+  const [payload, setPayload] = useSavedValue(`${protocol}.payload`, '')
+  const [timeoutMs, setTimeoutMs] = useSavedValue(`${protocol}.timeoutMs`, '3000')
   const [input, setInput] = useState('')
   const [connected, setConnected] = useState(false)
+  const [paramsOpen, setParamsOpen] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const endRef = useRef<HTMLDivElement>(null)
@@ -53,6 +55,7 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
         await createSession('ssh', { host, port: Number(port), username, password, hostKeyFingerprint, proxyHost, proxyPort: Number(proxyPort), proxyUsername, proxyPassword })
       }
       setConnected(true)
+      setParamsOpen(false)
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
     finally { setBusy(false) }
   }
@@ -60,6 +63,7 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
     if (!activeSessionId) return
     try { await closeSession(activeSessionId) } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
     setConnected(false)
+    setParamsOpen(true)
   }
   const probe = async () => {
     setBusy(true); setError('')
@@ -93,22 +97,27 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
       {wsMode === 'shell' ? <><label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input type="checkbox" checked={wsLocalEcho} onChange={e => setWsLocalEcho(e.target.checked)} />本地回显</label><span className="flex h-9 items-center px-1 text-xs text-zinc-500">Shell 模式固定屏蔽心跳及响应</span></> : <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input disabled={connected} type="checkbox" checked={showHeartbeat} onChange={e => setShowHeartbeat(e.target.checked)} />显示心跳及响应</label>}
       <button onClick={connected ? disconnect : connect} disabled={busy} className={primaryClass}>{connected ? '断开' : '连接'}</button>
     </div> : <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-end gap-2">
-        <Field label="主机"><input value={host} onChange={e => setHost(e.target.value)} className={inputClass} /></Field>
-        <Field label="端口"><input type="number" min="1" max="65535" value={port} onChange={e => setPort(e.target.value)} className={`${inputClass} w-24`} /></Field>
-        <Field label="用户名"><input value={username} onChange={e => setUsername(e.target.value)} className={`${inputClass} w-28`} /></Field>
-        <Field label="密码"><input type="password" value={password} onChange={e => setPassword(e.target.value)} className={`${inputClass} w-36`} /></Field>
+      <div className="flex flex-wrap items-start gap-2">
+        <details open={connected ? paramsOpen : true} onToggle={e => connected && setParamsOpen(e.currentTarget.open)} className="min-w-0 flex-1 text-xs text-zinc-600">
+          <summary className="cursor-pointer">SSH 连接参数</summary>
+          <div className="mt-2 flex flex-wrap items-end gap-2">
+            <Field label="主机"><input disabled={connected} value={host} onChange={e => setHost(e.target.value)} className={inputClass} /></Field>
+            <Field label="端口"><input disabled={connected} type="number" min="1" max="65535" value={port} onChange={e => setPort(e.target.value)} className={`${inputClass} w-24`} /></Field>
+            <Field label="用户名"><input disabled={connected} value={username} onChange={e => setUsername(e.target.value)} className={`${inputClass} w-28`} /></Field>
+            <Field label="密码"><input disabled={connected} type="password" value={password} onChange={e => setPassword(e.target.value)} className={`${inputClass} w-36`} /></Field>
+            <Field label="SSH 主机指纹"><input disabled={connected} value={hostKeyFingerprint} onChange={e => setHostKeyFingerprint(e.target.value)} placeholder="SHA256:…" className={`${inputClass} w-80`} /></Field>
+            <details className="text-xs text-zinc-600"><summary className="cursor-pointer">SOCKS5 代理（可选）</summary>
+              <div className="mt-2 flex flex-wrap items-end gap-2">
+                <Field label="代理主机"><input disabled={connected} value={proxyHost} onChange={e => setProxyHost(e.target.value)} placeholder="127.0.0.1" className={inputClass} /></Field>
+                <Field label="端口"><input disabled={connected} type="number" value={proxyPort} onChange={e => setProxyPort(e.target.value)} className={`${inputClass} w-24`} /></Field>
+                <Field label="用户名"><input disabled={connected} value={proxyUsername} onChange={e => setProxyUsername(e.target.value)} className={`${inputClass} w-28`} /></Field>
+                <Field label="密码"><input disabled={connected} type="password" value={proxyPassword} onChange={e => setProxyPassword(e.target.value)} className={`${inputClass} w-32`} /></Field>
+              </div>
+            </details>
+          </div>
+        </details>
         <button onClick={connected ? disconnect : connect} disabled={busy} className={primaryClass}>{connected ? '断开' : '连接 SSH'}</button>
       </div>
-      <Field label="SSH 主机指纹（首次连接时从错误提示中核对并填写）"><input value={hostKeyFingerprint} onChange={e => setHostKeyFingerprint(e.target.value)} placeholder="SHA256:…" className={`${inputClass} w-80`} /></Field>
-      <details className="text-xs text-zinc-600"><summary className="cursor-pointer">SOCKS5 代理（可选）</summary>
-        <div className="mt-2 flex flex-wrap items-end gap-2">
-          <Field label="代理主机"><input value={proxyHost} onChange={e => setProxyHost(e.target.value)} placeholder="127.0.0.1" className={inputClass} /></Field>
-          <Field label="端口"><input type="number" value={proxyPort} onChange={e => setProxyPort(e.target.value)} className={`${inputClass} w-24`} /></Field>
-          <Field label="用户名"><input value={proxyUsername} onChange={e => setProxyUsername(e.target.value)} className={`${inputClass} w-28`} /></Field>
-          <Field label="密码"><input type="password" value={proxyPassword} onChange={e => setProxyPassword(e.target.value)} className={`${inputClass} w-32`} /></Field>
-        </div>
-      </details>
     </div>}
 
     {error && <div className="text-xs text-red-700">{error}</div>}

@@ -98,7 +98,7 @@ export const useApp = create<AppState>((set, get) => ({
     rpc.connect()
 
     rpc.onStatus((status) => {
-      if (status === 'closed') set({ status, activeSessionId: null, stream: [], wsFrames: [], mqttMessages: [] })
+      if (status === 'closed') set({ status, httpSessionId: null, activeSessionId: null, stream: [], wsFrames: [], mqttMessages: [] })
       else set({ status })
     })
 
@@ -110,7 +110,7 @@ export const useApp = create<AppState>((set, get) => ({
           set((s) => ({
             logs: pushLog(s.logs, {
               kind: 'event',
-              text: `http 响应 #${e.sessionId}`,
+              text: 'HTTP 响应',
               detail: JSON.stringify(e.data),
             }),
           }))
@@ -123,10 +123,10 @@ export const useApp = create<AppState>((set, get) => ({
         if (e.driver === get().activeDriver && !get().activeSessionId) {
           set({ activeSessionId: e.sessionId })
         }
-        set((s) => ({ logs: pushLog(s.logs, { kind: 'info', text: `会话已建立: ${e.sessionId}` }) }))
+        set((s) => ({ logs: pushLog(s.logs, { kind: 'info', text: `${e.driver.toUpperCase()} 连接已建立` }) }))
       }
       if (e.type === 'close') {
-        set((s) => ({ logs: pushLog(s.logs, { kind: 'info', text: `会话已关闭: ${e.sessionId}` }) }))
+        set((s) => ({ logs: pushLog(s.logs, { kind: 'info', text: `${e.driver.toUpperCase()} 连接已关闭` }) }))
         if (e.sessionId === httpSessionId) set({ httpSessionId: null })
         if (e.sessionId === get().activeSessionId) set({ activeSessionId: null })
       }
@@ -180,16 +180,6 @@ export const useApp = create<AppState>((set, get) => ({
   sendHttpRequest: async (req) => {
     set({ sending: true })
     try {
-      // 会话惰性创建；会话内自动保持 Cookie
-      let sid = get().httpSessionId
-      if (!sid) {
-        const r = await rpc.call<{ sessionId: string }>('session.create', {
-          driver: 'http',
-          config: {},
-        })
-        sid = r.sessionId
-        set({ httpSessionId: sid })
-      }
       let headers: Record<string, string> = {}
       if (req.headers.trim()) {
         for (const line of req.headers.split('\n')) {
@@ -203,15 +193,22 @@ export const useApp = create<AppState>((set, get) => ({
           text: `${req.method.toUpperCase()} ${req.url}`,
         }),
       }))
-      await rpc.call('session.send', {
-        sessionId: sid,
-        data: {
-          method: req.method,
-          url: req.url,
-          headers,
-          body: req.body || undefined,
-        },
-      })
+      const data = { method: req.method, url: req.url, headers, body: req.body || undefined }
+      const createHttpSession = async () => {
+        const r = await rpc.call<{ sessionId: string }>('session.create', { driver: 'http', config: {} })
+        set({ httpSessionId: r.sessionId })
+        return r.sessionId
+      }
+      let sid = get().httpSessionId
+      if (!sid) sid = await createHttpSession()
+      try {
+        await rpc.call('session.send', { sessionId: sid, data })
+      } catch (err) {
+        if (!(err instanceof Error) || !/session not found/.test(err.message)) throw err
+        set({ httpSessionId: null })
+        sid = await createHttpSession()
+        await rpc.call('session.send', { sessionId: sid, data })
+      }
     } catch (err) {
       set((s) => ({
         logs: pushLog(s.logs, {
@@ -246,7 +243,11 @@ export const useApp = create<AppState>((set, get) => ({
   },
   sendSession: async (sessionId, data) => { await rpc.call('session.send', { sessionId, data }) },
   closeSession: async (sessionId) => {
-    await rpc.call('session.close', { sessionId })
+    try {
+      await rpc.call('session.close', { sessionId })
+    } catch (err) {
+      if (!(err instanceof Error) || !err.message.includes('session not found')) throw err
+    }
     if (get().activeSessionId === sessionId) set({ activeSessionId: null })
   },
   clearStream: () => set({ stream: [] }),

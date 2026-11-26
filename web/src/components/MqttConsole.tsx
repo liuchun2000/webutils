@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useApp } from '../store'
+import { useSavedValue } from '../lib/savedSettings'
 
 const inputClass = 'h-9 rounded border border-zinc-300 bg-white px-2 text-sm outline-none focus:border-teal-700'
 const primaryClass = 'h-9 rounded bg-teal-800 px-3 text-sm font-medium text-white hover:bg-teal-900 disabled:opacity-50'
@@ -12,25 +13,26 @@ export default function MqttConsole() {
   const activeSessionId = useApp((s) => s.activeSessionId)
   const messages = useApp((s) => s.mqttMessages)
   const clearMessages = useApp((s) => s.clearMqttMessages)
-  const [url, setUrl] = useState('mqtt://127.0.0.1:1883')
-  const [version, setVersion] = useState('3.1.1')
-  const [clientId, setClientId] = useState('webutils-client')
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const [skipTlsVerify, setSkipTlsVerify] = useState(false)
-  const [willEnabled, setWillEnabled] = useState(false)
-  const [willTopic, setWillTopic] = useState('')
-  const [willPayload, setWillPayload] = useState('')
-  const [willQos, setWillQos] = useState('0')
-  const [willRetain, setWillRetain] = useState(false)
-  const [subscribeTopic, setSubscribeTopic] = useState('')
-  const [publishTopic, setPublishTopic] = useState('')
-  const [payload, setPayload] = useState('')
-  const [subscribeQos, setSubscribeQos] = useState('0')
-  const [publishQos, setPublishQos] = useState('0')
-  const [publishRetain, setPublishRetain] = useState(false)
+  const [url, setUrl] = useSavedValue('mqtt.url', 'mqtt://127.0.0.1:1883')
+  const [version, setVersion] = useSavedValue('mqtt.version', '3.1.1')
+  const [clientId, setClientId] = useSavedValue('mqtt.clientId', 'webutils-client')
+  const [username, setUsername] = useSavedValue('mqtt.username', '')
+  const [password, setPassword] = useSavedValue('mqtt.password', '')
+  const [skipTlsVerify, setSkipTlsVerify] = useSavedValue('mqtt.skipTlsVerify', false)
+  const [willEnabled, setWillEnabled] = useSavedValue('mqtt.willEnabled', false)
+  const [willTopic, setWillTopic] = useSavedValue('mqtt.willTopic', '')
+  const [willPayload, setWillPayload] = useSavedValue('mqtt.willPayload', '')
+  const [willQos, setWillQos] = useSavedValue('mqtt.willQos', '0')
+  const [willRetain, setWillRetain] = useSavedValue('mqtt.willRetain', false)
+  const [subscribeTopic, setSubscribeTopic] = useSavedValue('mqtt.subscribeTopic', '')
+  const [publishTopic, setPublishTopic] = useSavedValue('mqtt.publishTopic', '')
+  const [payload, setPayload] = useSavedValue('mqtt.payload', '')
+  const [subscribeQos, setSubscribeQos] = useSavedValue('mqtt.subscribeQos', '0')
+  const [publishQos, setPublishQos] = useSavedValue('mqtt.publishQos', '0')
+  const [publishRetain, setPublishRetain] = useSavedValue('mqtt.publishRetain', false)
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([])
   const [error, setError] = useState('')
+  const [paramsOpen, setParamsOpen] = useState(true)
   const connected = Boolean(activeSessionId)
 
   const send = async (action: string, extra: Record<string, unknown> = {}) => {
@@ -40,12 +42,12 @@ export default function MqttConsole() {
   }
   const connect = async () => {
     setError('')
-    try { await createSession('mqtt', { url, version, clientId, username, password, skipTlsVerify, willEnabled, willTopic, willPayload, willQos: Number(willQos), willRetain }); }
+    try { await createSession('mqtt', { url, version, clientId, username, password, skipTlsVerify, willEnabled, willTopic, willPayload, willQos: Number(willQos), willRetain }); setParamsOpen(false) }
     catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   const disconnect = async () => {
     if (!activeSessionId) return
-    try { await closeSession(activeSessionId); setSubscriptions([]) }
+    try { await closeSession(activeSessionId); setSubscriptions([]); setParamsOpen(true) }
     catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   const subscribe = async () => {
@@ -66,15 +68,16 @@ export default function MqttConsole() {
   return <div className="flex min-h-0 flex-1 flex-col gap-3">
     <section className="border border-zinc-200 bg-white p-3">
       <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-medium text-zinc-700">MQTT 客户端</h2><span className={`text-xs ${connected ? 'text-emerald-700' : 'text-zinc-400'}`}>{connected ? '已连接' : '未连接'}</span></div>
-      <div className="flex flex-wrap items-end gap-2">
+      <div className="flex flex-wrap items-start gap-2">
+        <details open={connected ? paramsOpen : true} onToggle={e => connected && setParamsOpen(e.currentTarget.open)} className="min-w-0 flex-1 text-xs text-zinc-600">
+          <summary className="cursor-pointer">连接参数</summary>
+          <div className="mt-2 flex flex-wrap items-end gap-2">
         <Field label="Broker 地址"><input disabled={connected} value={url} onChange={e => setUrl(e.target.value)} placeholder="mqtt:// 或 mqtts://" className={`${inputClass} w-72`} /></Field>
         <Field label="协议版本"><select disabled={connected} value={version} onChange={e => setVersion(e.target.value)} className={inputClass}><option value="3.1">3.1</option><option value="3.1.1">3.1.1</option><option value="5.0">5.0</option></select></Field>
         <Field label="Client ID"><input disabled={connected} value={clientId} onChange={e => setClientId(e.target.value)} className={`${inputClass} w-40`} /></Field>
         <Field label="用户名"><input disabled={connected} value={username} onChange={e => setUsername(e.target.value)} className={`${inputClass} w-32`} /></Field>
         <Field label="密码"><input disabled={connected} type="password" value={password} onChange={e => setPassword(e.target.value)} className={`${inputClass} w-32`} /></Field>
         <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input disabled={connected} type="checkbox" checked={skipTlsVerify} onChange={e => setSkipTlsVerify(e.target.checked)} />跳过 TLS 校验</label>
-        <button onClick={connected ? disconnect : connect} className={primaryClass}>{connected ? '断开' : '连接'}</button>
-      </div>
       <details className="mt-3 text-xs text-zinc-600">
         <summary className="cursor-pointer">遗嘱消息（可选）</summary>
         <div className="mt-2 flex flex-wrap items-end gap-2">
@@ -85,6 +88,10 @@ export default function MqttConsole() {
           <Field label="遗嘱内容"><input disabled={connected || !willEnabled} value={willPayload} onChange={e => setWillPayload(e.target.value)} className={`${inputClass} w-72`} /></Field>
         </div>
       </details>
+          </div>
+        </details>
+        <button onClick={connected ? disconnect : connect} className={primaryClass}>{connected ? '断开' : '连接'}</button>
+      </div>
       {error && <div className="mt-2 text-xs text-red-700">{error}</div>}
     </section>
 

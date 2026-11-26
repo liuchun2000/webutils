@@ -37,7 +37,7 @@ export default function App() {
           {response ? <ResponsePanel resp={response} onClear={clearResponse} /> : <div className="flex min-h-0 flex-1 items-center justify-center border border-zinc-200 bg-white text-sm text-zinc-400">暂无响应</div>}
         </section>
       </main> : <main className="flex min-h-0 flex-1 flex-col p-4">
-        <ProtocolConsole protocol={activeDriver as 'tcp' | 'udp' | 'ws' | 'ssh'} />
+        <ProtocolConsole key={activeDriver} protocol={activeDriver as 'tcp' | 'udp' | 'ws' | 'ssh'} />
       </main>}
     </div>
   )

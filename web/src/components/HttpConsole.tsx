@@ -1,13 +1,14 @@
 import { useState, type ClipboardEvent } from 'react'
 import { useApp } from '../store'
 import { parseRequestCommand } from '../lib/requestParser'
+import { useSavedValue } from '../lib/savedSettings'
 
 export default function HttpConsole() {
   const sendHttpRequest = useApp((s) => s.sendHttpRequest)
   const sending = useApp((s) => s.sending)
 
-  const [method, setMethod] = useState('GET')
-  const [url, setUrl] = useState('https://httpbin.org/get')
+  const [method, setMethod] = useSavedValue('http.method', 'GET')
+  const [url, setUrl] = useSavedValue('http.url', 'https://httpbin.org/get')
   const [headers, setHeaders] = useState('')
   const [body, setBody] = useState('')
 

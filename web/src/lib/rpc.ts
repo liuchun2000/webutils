@@ -51,7 +51,7 @@ class RpcClient {
         const p = this.pending.get(msg.id)!
         this.pending.delete(msg.id)
         if (msg.ok) p.resolve(msg.result)
-        else p.reject(new Error(msg.error ?? 'rpc error'))
+        else p.reject(new Error((msg.error ?? 'rpc error').replace(/session "[^"]+" not found/g, 'session not found')))
       } else if (msg.event === 'session.event') {
         const e = msg.data as SessionEvent
         this.eventListeners.forEach((fn) => fn(e))
