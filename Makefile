@@ -2,7 +2,7 @@
 
 # 构建前端（产出 web/dist）
 web:
-	cd web && npm install && npm run build
+	cd web && npm ci && npm run build
 
 # 前端开发模式（热更新，需另开终端跑 go run）
 dev-web:

@@ -1,6 +1,16 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
 import { useSavedValue } from '../lib/savedSettings'
+import SshCommandHistory from './SshCommandHistory'
+import {
+  appendSshCommand,
+  deleteSshHistory,
+  deleteSshTargetHistory,
+  loadSshHistory,
+  saveSshHistory,
+  sshTarget,
+  type SshCommandRecord,
+} from '../lib/sshHistory'
 
 const SshTerminal = lazy(() => import('./SshTerminal'))
 
@@ -38,12 +48,14 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
   const [paramsOpen, setParamsOpen] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [sshHistory, setSshHistory] = useState<SshCommandRecord[]>(loadSshHistory)
+  const sshHistoryRef = useRef(sshHistory)
   const endRef = useRef<HTMLDivElement>(null)
   const framesEndRef = useRef<HTMLDivElement>(null)
+  sshHistoryRef.current = sshHistory
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [stream.length])
   useEffect(() => { framesEndRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [wsFrames.length])
   useEffect(() => { setConnected(Boolean(activeSessionId)) }, [activeSessionId])
-  useEffect(() => { if (protocol === 'ssh') setPort('22') }, [protocol])
 
   const connect = async () => {
     setBusy(true); setError('')
@@ -80,6 +92,26 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
     catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   const isProbe = protocol === 'tcp' || protocol === 'udp'
+  const target = sshTarget(host, Number(port), username)
+  const recordCommand = (command: string) => {
+    const next = appendSshCommand(sshHistoryRef.current, target, hostKeyFingerprint, command)
+    if (next === sshHistoryRef.current) return
+    sshHistoryRef.current = next
+    setSshHistory(next)
+    saveSshHistory(next)
+  }
+  const removeCommands = (ids: Set<string>) => {
+    const next = deleteSshHistory(sshHistoryRef.current, ids)
+    sshHistoryRef.current = next
+    setSshHistory(next)
+    saveSshHistory(next)
+  }
+  const removeTarget = (targetKey: string) => {
+    const next = deleteSshTargetHistory(sshHistoryRef.current, targetKey)
+    sshHistoryRef.current = next
+    setSshHistory(next)
+    saveSshHistory(next)
+  }
 
   return <div className="flex min-h-0 flex-1 flex-col gap-3">
     {isProbe ? <div className="flex flex-wrap items-end gap-2">
@@ -121,8 +153,8 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
     </div>}
 
     {error && <div className="text-xs text-red-700">{error}</div>}
-    <div className={protocol === 'ws' ? 'flex min-h-0 flex-1 flex-col gap-3 lg:flex-row' : 'flex min-h-0 flex-1 flex-col'}>
-    <div className={`flex min-h-0 flex-1 flex-col overflow-hidden border border-zinc-200 bg-white ${protocol === 'ws' ? 'lg:min-w-0 lg:flex-[2]' : ''}`}>
+    <div className={protocol === 'ws' || protocol === 'ssh' ? 'flex min-h-0 flex-1 flex-col gap-3 lg:flex-row' : 'flex min-h-0 flex-1 flex-col'}>
+    <div className={`flex min-h-0 flex-1 flex-col overflow-hidden border border-zinc-200 bg-white ${protocol === 'ws' || protocol === 'ssh' ? 'lg:min-w-0 lg:flex-[2]' : ''}`}>
       <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs text-zinc-500"><span>{protocol === 'tcp' || protocol === 'udp' ? '探测结果' : connected ? '交互会话' : '会话输出'}</span><button onClick={clearStream} className="hover:text-zinc-800">清空</button></div>
       {(protocol === 'ssh' || (protocol === 'ws' && wsMode === 'shell')) ? <Suspense fallback={<div className="min-h-0 flex-1 bg-zinc-950" />}><SshTerminal
         key={activeSessionId ?? 'terminal-idle'}
@@ -134,6 +166,7 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
           ? sendSession(activeSessionId, { message: JSON.stringify({ type: 'resize', cols, rows }) })
           : Promise.resolve()}
         onInput={(data) => activeSessionId ? sendSession(activeSessionId, protocol === 'ssh' ? { input: data } : { message: data }) : Promise.resolve()}
+        onCommand={protocol === 'ssh' ? recordCommand : undefined}
         onResize={(cols, rows) => activeSessionId && protocol === 'ssh' ? sendSession(activeSessionId, { type: 'resize', cols, rows }) : Promise.resolve()}
         onError={(e) => setError(e instanceof Error ? e.message : String(e))}
       /></Suspense> : <div className="min-h-0 flex-1 overflow-auto bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100">
@@ -163,6 +196,7 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
         <div ref={framesEndRef} />
       </div>
     </aside>}
+    {protocol === 'ssh' && <SshCommandHistory records={sshHistory} onDelete={removeCommands} onDeleteTarget={removeTarget} />}
     </div>
   </div>
 }
