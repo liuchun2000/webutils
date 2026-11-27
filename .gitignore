@@ -5,6 +5,7 @@ bin/
 web/node_modules/
 web/dist/*
 !web/dist/index.html
+web/tsconfig.tsbuildinfo
 *.tmp
 .DS_Store
 .workbuddy

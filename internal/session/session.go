@@ -130,13 +130,15 @@ func (m *Manager) Close(id string) error {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
 	delete(m.sessions, id)
-	delete(m.owners, id)
 	m.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("session %q not found", id)
 	}
 	err := s.Close()
 	m.emit(Event{SessionID: id, Driver: s.Driver(), Type: EventClose, Time: time.Now()})
+	m.mu.Lock()
+	delete(m.owners, id)
+	m.mu.Unlock()
 	return err
 }
 

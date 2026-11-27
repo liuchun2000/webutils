@@ -15,7 +15,7 @@ export default function App() {
   const setActiveDriver = useApp((s) => s.setActiveDriver)
 
   useEffect(() => {
-    init()
+    return init()
   }, [init])
 
   return (

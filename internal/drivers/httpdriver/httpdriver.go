@@ -21,9 +21,18 @@ import (
 
 type Driver struct{}
 
+const defaultTimeout = 30 * time.Second
+
 func New() *Driver { return &Driver{} }
 
 func (d *Driver) Name() string { return "http" }
+
+func requestTimeout(timeoutMs int) time.Duration {
+	if timeoutMs <= 0 {
+		return defaultTimeout
+	}
+	return time.Duration(timeoutMs) * time.Millisecond
+}
 
 // Request 是前端提交的请求结构。
 type Request struct {
@@ -36,19 +45,18 @@ type Request struct {
 
 // Response 是回推给前端的响应事件数据。
 type Response struct {
-	Status    int               `json:"status"`
-	StatusText string           `json:"statusText"`
-	Headers   map[string]string `json:"headers"`
-	Body      string            `json:"body"`
-	DurationMs int64            `json:"durationMs"`
-	FinalURL  string            `json:"finalUrl"`
+	Status     int               `json:"status"`
+	StatusText string            `json:"statusText"`
+	Headers    map[string]string `json:"headers"`
+	Body       string            `json:"body"`
+	DurationMs int64             `json:"durationMs"`
+	FinalURL   string            `json:"finalUrl"`
 }
 
 func (d *Driver) Open(_ context.Context, id string, cfg json.RawMessage, emit session.EventHandler) (session.Session, error) {
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Jar:     jar,
+		Jar: jar,
 		// 调试工具：不跟随重定向，把 3xx 原样呈现给用户
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -76,11 +84,8 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	if req.Method == "" {
 		req.Method = http.MethodGet
 	}
-	if req.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.Timeout)*time.Millisecond)
-		defer cancel()
-	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout(req.Timeout))
+	defer cancel()
 
 	httpReq, err := http.NewRequestWithContext(ctx, strings.ToUpper(req.Method), req.URL, strings.NewReader(req.Body))
 	if err != nil {

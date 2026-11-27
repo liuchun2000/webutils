@@ -36,3 +36,29 @@ func TestCreatePublishesOpenBeforeEventsEmittedDuringOpen(t *testing.T) {
 		t.Fatalf("event order = %v, want %v", types, want)
 	}
 }
+
+func TestCloseEmitsEventBeforeRemovingOwner(t *testing.T) {
+	registry := NewRegistry()
+	registry.Register(earlyEventDriver{})
+	manager := NewManager(registry)
+	var ownerDuringClose string
+	manager.SetEventHandler(func(e Event) {
+		if e.Type == EventClose {
+			ownerDuringClose = manager.OwnerOf(e.SessionID)
+		}
+	})
+
+	id, err := manager.Create(context.Background(), "owner", "early", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(id); err != nil {
+		t.Fatal(err)
+	}
+	if ownerDuringClose != "owner" {
+		t.Fatalf("owner during close event = %q, want %q", ownerDuringClose, "owner")
+	}
+	if owner := manager.OwnerOf(id); owner != "" {
+		t.Fatalf("owner after close = %q, want empty", owner)
+	}
+}

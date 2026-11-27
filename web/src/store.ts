@@ -56,7 +56,7 @@ interface AppState {
   wsFrames: WsFrameEntry[]
   mqttMessages: MqttMessageEntry[]
 
-  init: () => void
+  init: () => () => void
   sendHttpRequest: (req: {
     method: string
     url: string
@@ -97,12 +97,12 @@ export const useApp = create<AppState>((set, get) => ({
   init: () => {
     rpc.connect()
 
-    rpc.onStatus((status) => {
+    const stopStatusListener = rpc.onStatus((status) => {
       if (status === 'closed') set({ status, httpSessionId: null, activeSessionId: null, stream: [], wsFrames: [], mqttMessages: [] })
       else set({ status })
     })
 
-    rpc.onEvent((e: SessionEvent) => {
+    const stopEventListener = rpc.onEvent((e: SessionEvent) => {
       const { httpSessionId, activeSessionId } = get()
       if (e.driver === 'http') {
         if (e.type === 'message') {
@@ -119,7 +119,7 @@ export const useApp = create<AppState>((set, get) => ({
           set((s) => ({ logs: pushLog(s.logs, { kind: 'error', text: `http 错误: ${msg}` }) }))
         }
       }
-      if (e.type === 'open' && e.sessionId !== httpSessionId) {
+      if (e.type === 'open' && e.driver !== 'http') {
         if (e.driver === get().activeDriver && !get().activeSessionId) {
           set({ activeSessionId: e.sessionId })
         }
@@ -172,9 +172,15 @@ export const useApp = create<AppState>((set, get) => ({
       }
     }
     pollInfo()
-    rpc.onStatus((s) => {
-      if (s === 'open') pollInfo()
+    const stopInfoListener = rpc.onStatus((status) => {
+      if (status === 'open') pollInfo()
     })
+
+    return () => {
+      stopStatusListener()
+      stopEventListener()
+      stopInfoListener()
+    }
   },
 
   sendHttpRequest: async (req) => {
