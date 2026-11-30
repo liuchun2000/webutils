@@ -13,6 +13,8 @@ import (
 
 type Driver struct{}
 
+const maxTimeoutMs = 3_600_000
+
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "tcp" }
 func (d *Driver) Open(_ context.Context, id string, _ json.RawMessage, emit session.EventHandler) (session.Session, error) {
@@ -38,6 +40,9 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	if p.Host == "" || p.Port < 1 || p.Port > 65535 {
 		s.emitResult(false, "请输入有效的主机和端口")
 		return nil
+	}
+	if p.TimeoutMs > maxTimeoutMs {
+		return fmt.Errorf("timeoutMs must not exceed %d", maxTimeoutMs)
 	}
 	timeout := 5 * time.Second
 	if p.TimeoutMs > 0 {

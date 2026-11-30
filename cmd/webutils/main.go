@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strconv"
+	"time"
 
 	assets "webutils"
 	"webutils/internal/drivers/httpdriver"
@@ -58,7 +59,14 @@ func main() {
 	})
 
 	handler := server.New(mgr, gw, assets.DistFS())
-	srv := &http.Server{Addr: addr, Handler: handler}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 
 	url := fmt.Sprintf("http://localhost:%d/", *port)
 	log.Printf("webutils serving at %s", url)

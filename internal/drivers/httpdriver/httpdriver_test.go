@@ -18,13 +18,27 @@ func TestRequestTimeout(t *testing.T) {
 		{name: "default", want: 30 * time.Second},
 		{name: "zero uses default", timeoutMs: 0, want: 30 * time.Second},
 		{name: "custom timeout may exceed default", timeoutMs: 45_000, want: 45 * time.Second},
+		{name: "maximum timeout", timeoutMs: maxTimeoutMs, want: time.Hour},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := requestTimeout(tt.timeoutMs); got != tt.want {
+			got, err := requestTimeout(tt.timeoutMs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
 				t.Fatalf("requestTimeout(%d) = %s, want %s", tt.timeoutMs, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRequestTimeoutRejectsOverflow(t *testing.T) {
+	if _, err := requestTimeout(maxTimeoutMs + 1); err == nil {
+		t.Fatal("requestTimeout accepted a value above the maximum")
+	}
+	if _, err := requestTimeout(int(^uint(0) >> 1)); err == nil {
+		t.Fatal("requestTimeout accepted the maximum int")
 	}
 }
 

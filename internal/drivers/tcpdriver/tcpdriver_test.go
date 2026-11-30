@@ -43,3 +43,14 @@ func TestSendReportsReachableTCPPort(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", got)
 	}
 }
+
+func TestSendRejectsTimeoutOverflow(t *testing.T) {
+	s, err := New().Open(context.Background(), "tcp-test", nil, func(session.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := json.RawMessage(`{"host":"127.0.0.1","port":1,"timeoutMs":9223372036855}`)
+	if err := s.Send(context.Background(), data); err == nil {
+		t.Fatal("Send accepted timeoutMs above the maximum")
+	}
+}

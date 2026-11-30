@@ -3,6 +3,7 @@ package udpdriver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"strconv"
 	"time"
@@ -11,6 +12,8 @@ import (
 )
 
 type Driver struct{}
+
+const maxTimeoutMs = 3_600_000
 
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "udp" }
@@ -38,6 +41,9 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	if p.Host == "" || p.Port < 1 || p.Port > 65535 {
 		s.emitResult("error", "请输入有效的主机和端口")
 		return nil
+	}
+	if p.TimeoutMs > maxTimeoutMs {
+		return fmt.Errorf("timeoutMs must not exceed %d", maxTimeoutMs)
 	}
 	c, err := (&net.Dialer{}).DialContext(ctx, "udp", net.JoinHostPort(p.Host, strconv.Itoa(p.Port)))
 	if err != nil {

@@ -52,7 +52,7 @@ func TestCloseEmitsEventBeforeRemovingOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.Close(id); err != nil {
+	if err := manager.Close("owner", id); err != nil {
 		t.Fatal(err)
 	}
 	if ownerDuringClose != "owner" {
@@ -60,5 +60,31 @@ func TestCloseEmitsEventBeforeRemovingOwner(t *testing.T) {
 	}
 	if owner := manager.OwnerOf(id); owner != "" {
 		t.Fatalf("owner after close = %q, want empty", owner)
+	}
+}
+
+func TestSendAndCloseRejectNonOwner(t *testing.T) {
+	registry := NewRegistry()
+	registry.Register(earlyEventDriver{})
+	manager := NewManager(registry)
+	id, err := manager.Create(context.Background(), "owner-a", "early", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Send(context.Background(), "owner-b", id, nil); err == nil || err.Error() != "session access denied" {
+		t.Fatalf("Send by non-owner error = %v, want session access denied", err)
+	}
+	if err := manager.Close("owner-b", id); err == nil || err.Error() != "session access denied" {
+		t.Fatalf("Close by non-owner error = %v, want session access denied", err)
+	}
+	if got := manager.OwnerOf(id); got != "owner-a" {
+		t.Fatalf("owner after rejected access = %q, want owner-a", got)
+	}
+	if err := manager.Close("owner-a", id); err != nil {
+		t.Fatalf("Close by owner: %v", err)
+	}
+	if err := manager.Close("owner-a", id); err == nil {
+		t.Fatalf("Close missing session error = %v, want an error", err)
 	}
 }

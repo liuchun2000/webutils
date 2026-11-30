@@ -211,7 +211,7 @@ func (g *Gateway) handle(ctx context.Context, connID string, req *request) (json
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return nil, err
 		}
-		if err := g.manager.Send(ctx, p.SessionID, p.Data); err != nil {
+		if err := g.manager.Send(ctx, connID, p.SessionID, p.Data); err != nil {
 			return nil, err
 		}
 		return json.RawMessage(`{"sent":true}`), nil
@@ -223,7 +223,7 @@ func (g *Gateway) handle(ctx context.Context, connID string, req *request) (json
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return nil, err
 		}
-		if err := g.manager.Close(p.SessionID); err != nil {
+		if err := g.manager.Close(connID, p.SessionID); err != nil {
 			return nil, err
 		}
 		return json.RawMessage(`{"closed":true}`), nil

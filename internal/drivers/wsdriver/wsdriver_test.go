@@ -14,6 +14,13 @@ import (
 	"webutils/internal/session"
 )
 
+func TestOpenRejectsHeartbeatOverflow(t *testing.T) {
+	config := json.RawMessage(`{"url":"ws://127.0.0.1:1","heartbeatMs":9223372036855}`)
+	if _, err := New().Open(context.Background(), "ws-test", config, func(session.Event) {}); err == nil {
+		t.Fatal("Open accepted heartbeatMs above the maximum")
+	}
+}
+
 func TestHeartbeatEchoIsHiddenWhenDisabled(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

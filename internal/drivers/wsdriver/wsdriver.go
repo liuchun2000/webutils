@@ -17,6 +17,8 @@ import (
 
 type Driver struct{}
 
+const maxHeartbeatMs = 3_600_000
+
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "ws" }
 
@@ -37,6 +39,9 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	}
 	if cfg.URL == "" {
 		return nil, fmt.Errorf("url is required")
+	}
+	if cfg.HeartbeatMs > maxHeartbeatMs {
+		return nil, fmt.Errorf("heartbeatMs must not exceed %d", maxHeartbeatMs)
 	}
 	if !strings.HasPrefix(cfg.URL, "ws://") && !strings.HasPrefix(cfg.URL, "wss://") {
 		return nil, fmt.Errorf("URL must use ws:// or wss://")

@@ -115,20 +115,29 @@ func (m *Manager) Create(ctx context.Context, ownerConnID, driverName string, cf
 }
 
 // Send 向指定会话提交数据。
-func (m *Manager) Send(ctx context.Context, id string, data json.RawMessage) error {
+func (m *Manager) Send(ctx context.Context, ownerConnID, id string, data json.RawMessage) error {
 	m.mu.RLock()
 	s, ok := m.sessions[id]
+	owner := m.owners[id]
 	m.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("session %q not found", id)
+	}
+	if owner != ownerConnID {
+		return fmt.Errorf("session access denied")
 	}
 	return s.Send(ctx, data)
 }
 
 // Close 关闭并移除会话。
-func (m *Manager) Close(id string) error {
+func (m *Manager) Close(ownerConnID, id string) error {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
+	owner := m.owners[id]
+	if ok && owner != ownerConnID {
+		m.mu.Unlock()
+		return fmt.Errorf("session access denied")
+	}
 	delete(m.sessions, id)
 	m.mu.Unlock()
 	if !ok {
@@ -153,7 +162,7 @@ func (m *Manager) CloseByConn(ownerConnID string) {
 	}
 	m.mu.Unlock()
 	for _, id := range ids {
-		_ = m.Close(id)
+		_ = m.Close(ownerConnID, id)
 	}
 }
 

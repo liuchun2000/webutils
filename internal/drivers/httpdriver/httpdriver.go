@@ -10,6 +10,7 @@ package httpdriver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -22,16 +23,20 @@ import (
 type Driver struct{}
 
 const defaultTimeout = 30 * time.Second
+const maxTimeoutMs = 3_600_000
 
 func New() *Driver { return &Driver{} }
 
 func (d *Driver) Name() string { return "http" }
 
-func requestTimeout(timeoutMs int) time.Duration {
+func requestTimeout(timeoutMs int) (time.Duration, error) {
 	if timeoutMs <= 0 {
-		return defaultTimeout
+		return defaultTimeout, nil
 	}
-	return time.Duration(timeoutMs) * time.Millisecond
+	if timeoutMs > maxTimeoutMs {
+		return 0, fmt.Errorf("timeoutMs must not exceed %d", maxTimeoutMs)
+	}
+	return time.Duration(timeoutMs) * time.Millisecond, nil
 }
 
 // Request 是前端提交的请求结构。
@@ -84,7 +89,11 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	if req.Method == "" {
 		req.Method = http.MethodGet
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout(req.Timeout))
+	timeout, err := requestTimeout(req.Timeout)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	httpReq, err := http.NewRequestWithContext(ctx, strings.ToUpper(req.Method), req.URL, strings.NewReader(req.Body))
