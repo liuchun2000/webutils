@@ -20,6 +20,11 @@ import (
 	"webutils/internal/session"
 )
 
+// keepAlive 上限（秒），与 HTTP/TCP/UDP 的 timeoutMs 上限一致（1 小时）。
+// 必须有上界：time.Duration(keepAlive)*time.Second 溢出成负数后，paho 内部
+// time.NewTicker 会 panic，且发生在库自建的 goroutine 里，上层 recover 拦不住。
+const maxKeepAliveSeconds = 3600
+
 type Driver struct{}
 
 func New() *Driver             { return &Driver{} }
@@ -61,6 +66,9 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	}
 	if cfg.KeepAlive <= 0 {
 		cfg.KeepAlive = 60
+	}
+	if cfg.KeepAlive > maxKeepAliveSeconds {
+		return nil, fmt.Errorf("keepAlive must not exceed %d", maxKeepAliveSeconds)
 	}
 	if cfg.WillEnabled {
 		if cfg.WillTopic == "" {

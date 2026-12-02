@@ -347,6 +347,110 @@ func TestDialDirect(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsUnsafeChars(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  Config
+	}{
+		{"host CRLF injection", Config{Type: "http", Host: "127.0.0.1\r\nX-Injected: 1", Port: 8080}},
+		{"host NUL", Config{Type: "http", Host: "127.0.0.1\x00x", Port: 8080}},
+		{"host space breaks request line", Config{Type: "http", Host: "my proxy", Port: 8080}},
+		{"username CRLF", Config{Type: "socks5h", Host: "127.0.0.1", Port: 1080, Username: "u\r\nX: 1"}},
+		{"password NUL", Config{Type: "socks5h", Host: "127.0.0.1", Port: 1080, Password: "p\x00x"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.cfg.Validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+	// 密码里的空格等可见字符是合法的（CONNECT 里会 base64 编码）。
+	ok := Config{Type: "http", Host: "proxy.example.com", Port: 8080, Username: "u", Password: "p@ss w0rd!"}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("legitimate credentials rejected: %v", err)
+	}
+}
+
+func TestDialContextRejectsUnsafeTarget(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	received := make(chan struct{}, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		buf := make([]byte, 1)
+		if _, err := c.Read(buf); err == nil {
+			received <- struct{}{}
+		}
+	}()
+	cfg := cfgFor(l.Addr().String(), "http", "", "")
+	_, err = cfg.DialContext(context.Background(), "tcp", "example.com\r\nX-Injected: PWNED:443")
+	if err == nil || !strings.Contains(err.Error(), "invalid characters in target address") {
+		t.Fatalf("want unsafe-target error, got %v", err)
+	}
+	select {
+	case <-received:
+		t.Fatal("proxy received a CONNECT request despite unsafe target")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestHTTPConnectHonorsTimeout(t *testing.T) {
+	// 静默代理：收下 CONNECT 请求但不回响应，握手必须被 timeout 打断。
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 1024)
+		_, _ = c.Read(buf)
+		_, _ = c.Read(buf) // 保持沉默，直到对端关闭
+	}()
+	cfg := cfgFor(l.Addr().String(), "http", "", "")
+	cfg.Timeout = 150 * time.Millisecond
+	t0 := time.Now()
+	_, err = cfg.DialContext(context.Background(), "tcp", "example.com:443")
+	elapsed := time.Since(t0)
+	if err == nil {
+		t.Fatal("expected CONNECT handshake timeout")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("timeout not honored: took %v (would be ~10s before the fix)", elapsed)
+	}
+}
+
+func TestEffectiveTimeout(t *testing.T) {
+	ctx := context.Background()
+	if got := (Config{}).effectiveTimeout(ctx); got != defaultTimeout {
+		t.Fatalf("default = %v, want %v", got, defaultTimeout)
+	}
+	if got := (Config{Timeout: 2 * time.Second}).effectiveTimeout(ctx); got != 2*time.Second {
+		t.Fatalf("explicit timeout = %v, want 2s", got)
+	}
+	short, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	if got := (Config{Timeout: 5 * time.Second}).effectiveTimeout(short); got <= 0 || got > 400*time.Millisecond {
+		t.Fatalf("ctx deadline should shorten timeout, got %v", got)
+	}
+	if got := (Config{}).effectiveTimeout(short); got <= 0 || got > 400*time.Millisecond {
+		t.Fatalf("ctx deadline should shorten default timeout, got %v", got)
+	}
+}
+
 func TestHTTPTransportAndWebsocketDialer(t *testing.T) {
 	proxy := "127.0.0.1:1080"
 	h, p, _ := net.SplitHostPort(proxy)
