@@ -72,7 +72,7 @@ interface AppState {
   setActiveDriver: (driver: string) => void
   createSession: (driver: string, config: unknown) => Promise<string>
   sendSession: (sessionId: string, data: unknown) => Promise<void>
-  closeSession: (sessionId: string) => Promise<void>
+  closeSession: (sessionId: string, preserveStream?: boolean) => Promise<void>
   clearStream: () => void
   clearWsFrames: () => void
   clearMqttMessages: () => void
@@ -94,6 +94,8 @@ const clearSessionRuntime = (): SessionRuntime => ({ activeSessionId: null, stre
 // HTTP 会话的运行时状态（含代理签名与响应）。
 type HttpRuntime = Pick<AppState, 'httpSessionId' | 'httpSessionProxyKey' | 'lastResponse'>
 const clearHttpRuntime = (): HttpRuntime => ({ httpSessionId: null, httpSessionProxyKey: null, lastResponse: null })
+// 探测会话（tcp/udp）关闭时保留 stream：其 close 事件不应清空刚收到的探测结果。
+let preservedCloseSessionId: string | null = null
 
 export const useApp = create<AppState>((set, get) => ({
   status: 'connecting',
@@ -144,7 +146,7 @@ export const useApp = create<AppState>((set, get) => ({
       if (e.type === 'close') {
         set((s) => ({ logs: pushLog(s.logs, { kind: 'info', text: `${e.driver.toUpperCase()} 连接已关闭` }) }))
         if (e.sessionId === httpSessionId) set(clearHttpRuntime())
-        if (e.sessionId === get().activeSessionId) set(clearSessionRuntime())
+        if (e.sessionId === get().activeSessionId && e.sessionId !== preservedCloseSessionId) set(clearSessionRuntime())
       }
       if (e.sessionId === activeSessionId && e.driver === 'mqtt' && e.type === 'message') {
         const d = (e.data ?? {}) as Omit<MqttMessageEntry, 'id' | 'time' | 'direction'>
@@ -276,14 +278,19 @@ export const useApp = create<AppState>((set, get) => ({
     return r.sessionId
   },
   sendSession: async (sessionId, data) => { await rpc.call('session.send', { sessionId, data }) },
-  closeSession: async (sessionId) => {
+  closeSession: async (sessionId, preserveStream = false) => {
+    // close 事件在 RPC 响应前推送，先打标记让事件处理器跳过 stream 清理。
+    if (preserveStream) preservedCloseSessionId = sessionId
     try {
       await rpc.call('session.close', { sessionId })
     } catch (err) {
       if (!(err instanceof Error) || !err.message.includes('session not found')) throw err
+    } finally {
+      if (preserveStream) preservedCloseSessionId = null
     }
     // 主动断开：会话归属的运行时状态一并清理，避免下次连接看到上一次的数据。
-    if (get().activeSessionId === sessionId) set(clearSessionRuntime())
+    // 探测（tcp/udp）保留 stream，只清会话引用。
+    if (get().activeSessionId === sessionId) set(preserveStream ? { activeSessionId: null } : clearSessionRuntime())
     if (get().httpSessionId === sessionId) set(clearHttpRuntime())
   },
   clearStream: () => set({ stream: [] }),

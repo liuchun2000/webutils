@@ -90,7 +90,8 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
       const sessionConfig = protocol === 'tcp' ? { proxy: toProxyPayload(proxyState) } : {}
       const sid = await createSession(protocol, sessionConfig)
       await sendSession(sid, { host, port: Number(port), payload, timeoutMs: Number(timeoutMs) })
-      await closeSession(sid)
+      // 探测结果由异步事件推送，关闭会话时保留 stream，否则结果会被清空。
+      await closeSession(sid, true)
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
     finally { setBusy(false) }
   }

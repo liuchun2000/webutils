@@ -3,9 +3,12 @@ package udpdriver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"webutils/internal/session"
@@ -61,11 +64,30 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	buf := make([]byte, 64*1024)
 	n, err := c.Read(buf)
 	if err != nil {
-		s.emitResult("inconclusive", "已发送 UDP 数据；目标未在等待时间内响应，无法据此判断端口是否开放")
+		// 已连接的 UDP socket 收到 ICMP port-unreachable 时，内核会把 ECONNREFUSED
+		// 透传给 Read。这是"端口明确关闭"的信号，不能和无响应的超时混为一谈。
+		if isPortUnreachable(err) {
+			s.emitResult("closed", "目标端口不可达（收到 ICMP port-unreachable）：端口未开放或被防火墙明确拒绝")
+		} else {
+			s.emitResult("inconclusive", "已发送 UDP 数据；目标未在等待时间内响应，无法据此判断端口是否开放")
+		}
 		return nil
 	}
 	s.emit(session.Event{SessionID: s.id, Driver: "udp", Type: session.EventMessage, Direction: "in", Time: time.Now(), Data: mustJSON(map[string]any{"status": "response", "message": "收到 UDP 响应", "payload": string(buf[:n])})})
 	return nil
+}
+
+// isPortUnreachable 判断错误是否由 ICMP port-unreachable 引起。
+// Linux/macOS 上已连接 UDP socket 的 Read 会返回 ECONNREFUSED（可能包在 *net.OpError / *os.SyscallError 中）。
+func isPortUnreachable(err error) bool {
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	// 兜底：个别平台透传为 "connection refused" 文本错误。
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "connection refused") {
+		return true
+	}
+	return false
 }
 func timeout(ms int) time.Duration {
 	if ms <= 0 {

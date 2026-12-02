@@ -3,7 +3,10 @@ package udpdriver
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,6 +47,57 @@ func TestSendReportsUDPResponse(t *testing.T) {
 	}
 	if got.Type != session.EventMessage || result.Payload != "probe" {
 		t.Fatalf("unexpected result: %+v", got)
+	}
+}
+
+func TestSendReportsClosedPort(t *testing.T) {
+	// 选一个确定没有服务监听的本地 UDP 端口：先监听拿到端口再立即关闭。
+	ln, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.LocalAddr().(*net.UDPAddr).Port
+	_ = ln.Close()
+
+	var got session.Event
+	s, err := New().Open(context.Background(), "udp-test", nil, func(e session.Event) { got = e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(map[string]any{"host": "127.0.0.1", "port": port, "payload": "probe", "timeoutMs": 1000})
+	if err := s.Send(context.Background(), data); err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(got.Data, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != "closed" {
+		t.Fatalf("expected status=closed for unreachable port, got status=%q message=%q", result.Status, result.Message)
+	}
+}
+
+func TestIsPortUnreachable(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"wrapped ECONNREFUSED", fmt.Errorf("read udp: %w", syscall.ECONNREFUSED), true},
+		{"plain ECONNREFUSED", syscall.ECONNREFUSED, true},
+		{"text fallback", errors.New("read udp 127.0.0.1:9: connection refused"), true},
+		{"timeout is not unreachable", errors.New("i/o timeout"), false},
+		{"nil", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isPortUnreachable(tc.err); got != tc.want {
+				t.Fatalf("isPortUnreachable(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }
 
