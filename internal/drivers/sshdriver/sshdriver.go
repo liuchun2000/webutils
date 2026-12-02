@@ -3,7 +3,6 @@ package sshdriver
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"webutils/internal/netproxy"
 	"webutils/internal/session"
 )
 
@@ -27,10 +27,27 @@ type Config struct {
 	Username           string `json:"username"`
 	Password           string `json:"password"`
 	HostKeyFingerprint string `json:"hostKeyFingerprint"`
-	ProxyHost          string `json:"proxyHost"`
-	ProxyPort          int    `json:"proxyPort"`
-	ProxyUsername      string `json:"proxyUsername"`
-	ProxyPassword      string `json:"proxyPassword"`
+	// 代理配置保留旧的扁平字段以兼容既有前端；ProxyType 缺省时按 socks5h 处理，
+	// 与旧版「域名交给代理解析」的行为一致。
+	ProxyType     string `json:"proxyType"`
+	ProxyHost     string `json:"proxyHost"`
+	ProxyPort     int    `json:"proxyPort"`
+	ProxyUsername string `json:"proxyUsername"`
+	ProxyPassword string `json:"proxyPassword"`
+}
+
+func (c Config) proxyConfig() netproxy.Config {
+	typ := c.ProxyType
+	if typ == "" && c.ProxyHost != "" {
+		typ = "socks5h" // 兼容旧配置
+	}
+	return netproxy.Config{
+		Type:     typ,
+		Host:     c.ProxyHost,
+		Port:     c.ProxyPort,
+		Username: c.ProxyUsername,
+		Password: c.ProxyPassword,
+	}
 }
 
 func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit session.EventHandler) (session.Session, error) {
@@ -42,16 +59,11 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 		return nil, fmt.Errorf("host, port, username and password are required")
 	}
 	target := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
-	var conn net.Conn
-	var err error
-	if cfg.ProxyHost != "" {
-		if cfg.ProxyPort < 1 || cfg.ProxyPort > 65535 {
-			return nil, fmt.Errorf("invalid SOCKS5 proxy port")
-		}
-		conn, err = dialSOCKS5(ctx, net.JoinHostPort(cfg.ProxyHost, strconv.Itoa(cfg.ProxyPort)), target, cfg.ProxyUsername, cfg.ProxyPassword)
-	} else {
-		conn, err = (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", target)
+	proxyCfg := cfg.proxyConfig()
+	if err := proxyCfg.Validate(); err != nil {
+		return nil, err
 	}
+	conn, err := proxyCfg.DialContext(ctx, "tcp", target)
 	if err != nil {
 		return nil, err
 	}
@@ -169,109 +181,4 @@ func (s *Session) Close() error {
 	var err error
 	s.once.Do(func() { close(s.done); _ = s.ch.Close(); err = s.client.Close() })
 	return err
-}
-
-func dialSOCKS5(ctx context.Context, proxy, target, user, password string) (net.Conn, error) {
-	c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", proxy)
-	if err != nil {
-		return nil, err
-	}
-	failed := true
-	defer func() {
-		if failed {
-			_ = c.Close()
-		}
-	}()
-	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-	methods := []byte{0}
-	if user != "" {
-		methods = append(methods, 2)
-	}
-	if _, err = c.Write(append([]byte{5, byte(len(methods))}, methods...)); err != nil {
-		return nil, err
-	}
-	choice := make([]byte, 2)
-	if _, err = io.ReadFull(c, choice); err != nil {
-		return nil, err
-	}
-	if choice[0] != 5 || choice[1] == 0xff {
-		return nil, fmt.Errorf("SOCKS5 proxy rejected authentication methods")
-	}
-	if choice[1] != 0 && choice[1] != 2 {
-		return nil, fmt.Errorf("SOCKS5 proxy selected unsupported authentication method %d", choice[1])
-	}
-	if choice[1] == 2 {
-		if len(user) > 255 || len(password) > 255 {
-			return nil, fmt.Errorf("SOCKS5 credentials exceed 255 bytes")
-		}
-		auth := append([]byte{1, byte(len(user))}, []byte(user)...)
-		auth = append(auth, byte(len(password)))
-		auth = append(auth, []byte(password)...)
-		if _, err = c.Write(auth); err != nil {
-			return nil, err
-		}
-		if _, err = io.ReadFull(c, choice); err != nil {
-			return nil, err
-		}
-		if choice[1] != 0 {
-			return nil, fmt.Errorf("SOCKS5 authentication failed")
-		}
-	}
-	host, portText, err := net.SplitHostPort(target)
-	if err != nil {
-		return nil, err
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		return nil, err
-	}
-	var addr []byte
-	if ip := net.ParseIP(host); ip != nil {
-		if v := ip.To4(); v != nil {
-			addr = append([]byte{1}, v...)
-		} else {
-			addr = append([]byte{4}, ip.To16()...)
-		}
-	} else {
-		if len(host) > 255 {
-			return nil, fmt.Errorf("target hostname is too long")
-		}
-		addr = append([]byte{3, byte(len(host))}, []byte(host)...)
-	}
-	request := append([]byte{5, 1, 0}, addr...)
-	var p [2]byte
-	binary.BigEndian.PutUint16(p[:], uint16(port))
-	request = append(request, p[:]...)
-	if _, err = c.Write(request); err != nil {
-		return nil, err
-	}
-	var head [4]byte
-	if _, err = io.ReadFull(c, head[:]); err != nil {
-		return nil, err
-	}
-	if head[1] != 0 {
-		return nil, fmt.Errorf("SOCKS5 connect failed with code %d", head[1])
-	}
-	var n int
-	switch head[3] {
-	case 1:
-		n = 4
-	case 4:
-		n = 16
-	case 3:
-		var l [1]byte
-		if _, err = io.ReadFull(c, l[:]); err != nil {
-			return nil, err
-		}
-		n = int(l[0])
-	default:
-		return nil, fmt.Errorf("SOCKS5 returned invalid address type")
-	}
-	discard := make([]byte, n+2)
-	if _, err = io.ReadFull(c, discard); err != nil {
-		return nil, err
-	}
-	_ = c.SetDeadline(time.Time{})
-	failed = false
-	return c, nil
 }

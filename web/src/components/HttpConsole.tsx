@@ -2,6 +2,8 @@ import { useState, type ClipboardEvent } from 'react'
 import { useApp } from '../store'
 import { parseRequestCommand } from '../lib/requestParser'
 import { useSavedValue } from '../lib/savedSettings'
+import { toProxyPayload } from '../lib/proxy'
+import { ProxyFields, useProxyState } from './ProxyFields'
 
 export default function HttpConsole() {
   const sendHttpRequest = useApp((s) => s.sendHttpRequest)
@@ -11,6 +13,7 @@ export default function HttpConsole() {
   const [url, setUrl] = useSavedValue('http.url', 'https://httpbin.org/get')
   const [headers, setHeaders] = useState('')
   const [body, setBody] = useState('')
+  const [proxyState, proxySetters] = useProxyState('http')
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
     const parsed = parseRequestCommand(event.clipboardData.getData('text'))
@@ -24,7 +27,7 @@ export default function HttpConsole() {
 
   const send = () => {
     if (!url.trim()) return
-    void sendHttpRequest({ method, url, headers, body })
+    void sendHttpRequest({ method, url, headers, body, proxy: toProxyPayload(proxyState) })
   }
 
   return (
@@ -54,6 +57,8 @@ export default function HttpConsole() {
           {sending ? '发送中…' : '发送'}
         </button>
       </div>
+
+      <ProxyFields state={proxyState} setters={proxySetters} summary="启用代理（HTTP CONNECT / SOCKS5）" />
 
       <div className="grid min-h-0 flex-1 grid-cols-2 gap-3">
         <div className="flex min-h-0 flex-col">

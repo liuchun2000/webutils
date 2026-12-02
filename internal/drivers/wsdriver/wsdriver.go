@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"webutils/internal/netproxy"
 	"webutils/internal/session"
 )
 
@@ -30,6 +31,7 @@ type Config struct {
 	HeartbeatMessage  string            `json:"heartbeatMessage"`
 	HeartbeatResponse string            `json:"heartbeatResponse"`
 	ShowHeartbeat     bool              `json:"showHeartbeat"`
+	Proxy             netproxy.Config   `json:"proxy"`
 }
 
 func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit session.EventHandler) (session.Session, error) {
@@ -62,7 +64,14 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	for k, v := range cfg.Headers {
 		header.Set(k, v)
 	}
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, cfg.URL, header)
+	if err := cfg.Proxy.Validate(); err != nil {
+		return nil, err
+	}
+	dialer, err := netproxy.WebsocketDialer(cfg.Proxy)
+	if err != nil {
+		return nil, err
+	}
+	conn, _, err := dialer.DialContext(ctx, cfg.URL, header)
 	if err != nil {
 		return nil, err
 	}

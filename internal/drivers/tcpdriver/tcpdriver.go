@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"webutils/internal/netproxy"
 	"webutils/internal/session"
 )
 
@@ -17,13 +18,25 @@ const maxTimeoutMs = 3_600_000
 
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "tcp" }
-func (d *Driver) Open(_ context.Context, id string, _ json.RawMessage, emit session.EventHandler) (session.Session, error) {
-	return &Session{id: id, emit: emit}, nil
+func (d *Driver) Open(_ context.Context, id string, raw json.RawMessage, emit session.EventHandler) (session.Session, error) {
+	var cfg struct {
+		Proxy netproxy.Config `json:"proxy"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return nil, err
+		}
+	}
+	if err := cfg.Proxy.Validate(); err != nil {
+		return nil, err
+	}
+	return &Session{id: id, emit: emit, proxy: cfg.Proxy}, nil
 }
 
 type Session struct {
-	id   string
-	emit session.EventHandler
+	id    string
+	emit  session.EventHandler
+	proxy netproxy.Config
 }
 
 func (s *Session) ID() string     { return s.id }
@@ -48,7 +61,14 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	if p.TimeoutMs > 0 {
 		timeout = time.Duration(p.TimeoutMs) * time.Millisecond
 	}
-	c, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", net.JoinHostPort(p.Host, strconv.Itoa(p.Port)))
+	// 代理拨号自带 10s 超时，直连沿用请求指定的 timeout。
+	connCtx := ctx
+	if s.proxy.Enabled() {
+		var cancel context.CancelFunc
+		connCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	c, err := s.proxy.DialContext(connCtx, "tcp", net.JoinHostPort(p.Host, strconv.Itoa(p.Port)))
 	if err != nil {
 		s.emitResult(false, err.Error())
 		return nil

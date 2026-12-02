@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useApp } from '../store'
 import { useSavedValue } from '../lib/savedSettings'
+import { toProxyPayload } from '../lib/proxy'
+import { ProxyFields, useProxyState } from './ProxyFields'
 
 const inputClass = 'h-9 rounded border border-zinc-300 bg-white px-2 text-sm outline-none focus:border-teal-700'
 const primaryClass = 'h-9 rounded bg-teal-800 px-3 text-sm font-medium text-white hover:bg-teal-900 disabled:opacity-50'
@@ -30,6 +32,7 @@ export default function MqttConsole() {
   const [subscribeQos, setSubscribeQos] = useSavedValue('mqtt.subscribeQos', '0')
   const [publishQos, setPublishQos] = useSavedValue('mqtt.publishQos', '0')
   const [publishRetain, setPublishRetain] = useSavedValue('mqtt.publishRetain', false)
+  const [proxyState, proxySetters] = useProxyState('mqtt')
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([])
   const [error, setError] = useState('')
   const [paramsOpen, setParamsOpen] = useState(true)
@@ -42,7 +45,7 @@ export default function MqttConsole() {
   }
   const connect = async () => {
     setError('')
-    try { await createSession('mqtt', { url, version, clientId, username, password, skipTlsVerify, willEnabled, willTopic, willPayload, willQos: Number(willQos), willRetain }); setParamsOpen(false) }
+    try { await createSession('mqtt', { url, version, clientId, username, password, skipTlsVerify, willEnabled, willTopic, willPayload, willQos: Number(willQos), willRetain, proxy: toProxyPayload(proxyState) }); setParamsOpen(false) }
     catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   const disconnect = async () => {
@@ -88,6 +91,7 @@ export default function MqttConsole() {
           <Field label="遗嘱内容"><input disabled={connected || !willEnabled} value={willPayload} onChange={e => setWillPayload(e.target.value)} className={`${inputClass} w-72`} /></Field>
         </div>
       </details>
+      <div className="mt-3"><ProxyFields state={proxyState} setters={proxySetters} disabled={connected} summary="启用代理（MQTT 经 CONNECT / SOCKS5 隧道）" /></div>
           </div>
         </details>
         <button onClick={connected ? disconnect : connect} className={primaryClass}>{connected ? '断开' : '连接'}</button>

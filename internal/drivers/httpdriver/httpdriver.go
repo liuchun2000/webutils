@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"webutils/internal/netproxy"
 	"webutils/internal/session"
 )
 
@@ -58,10 +59,26 @@ type Response struct {
 	FinalURL   string            `json:"finalUrl"`
 }
 
-func (d *Driver) Open(_ context.Context, id string, cfg json.RawMessage, emit session.EventHandler) (session.Session, error) {
+func (d *Driver) Open(_ context.Context, id string, raw json.RawMessage, emit session.EventHandler) (session.Session, error) {
+	var cfg struct {
+		Proxy netproxy.Config `json:"proxy"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return nil, err
+		}
+	}
+	if err := cfg.Proxy.Validate(); err != nil {
+		return nil, err
+	}
+	transport, err := netproxy.HTTPTransport(cfg.Proxy)
+	if err != nil {
+		return nil, err
+	}
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{
-		Jar: jar,
+		Jar:       jar,
+		Transport: transport,
 		// 调试工具：不跟随重定向，把 3xx 原样呈现给用户
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse

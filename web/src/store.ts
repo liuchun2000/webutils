@@ -1,6 +1,7 @@
 // Zustand 全局状态：连接状态、驱动列表、事件日志、HTTP 调试台。
 import { create } from 'zustand'
 import { rpc, type SessionEvent } from './lib/rpc'
+import type { ProxyConfig } from './lib/proxy'
 
 export interface LogEntry {
   id: number
@@ -42,6 +43,8 @@ interface AppState {
 
   // HTTP 调试台
   httpSessionId: string | null
+  // 当前 HTTP 会话使用的代理签名；代理变更时据此判定需重建会话。
+  httpSessionProxyKey: string | null
   lastResponse: {
     status: number
     statusText: string
@@ -62,6 +65,7 @@ interface AppState {
     url: string
     headers: string
     body: string
+    proxy?: ProxyConfig
   }) => Promise<void>
   clearLogs: () => void
   clearResponse: () => void
@@ -80,12 +84,24 @@ const MAX_LOGS = 500 // 事件日志上限，防止内存无限增长
 const pushLog = (logs: LogEntry[], entry: Omit<LogEntry, 'id' | 'time'>): LogEntry[] =>
   [...logs, { ...entry, id: ++logId, time: new Date().toLocaleTimeString() }].slice(-MAX_LOGS)
 
+// 代理配置的签名：未配置代理时返回 null，与「无代理」区分为两种状态。
+const proxyKey = (p?: ProxyConfig): string | null => p ? JSON.stringify(p) : null
+
+// 运行时缓存清理器。localStorage 里的用户设置（含密码）按约定保留，不在此清理。
+// 非 HTTP 会话的运行时状态。
+type SessionRuntime = Pick<AppState, 'activeSessionId' | 'stream' | 'wsFrames' | 'mqttMessages'>
+const clearSessionRuntime = (): SessionRuntime => ({ activeSessionId: null, stream: [], wsFrames: [], mqttMessages: [] })
+// HTTP 会话的运行时状态（含代理签名与响应）。
+type HttpRuntime = Pick<AppState, 'httpSessionId' | 'httpSessionProxyKey' | 'lastResponse'>
+const clearHttpRuntime = (): HttpRuntime => ({ httpSessionId: null, httpSessionProxyKey: null, lastResponse: null })
+
 export const useApp = create<AppState>((set, get) => ({
   status: 'connecting',
   drivers: [],
   version: '',
   logs: [],
   httpSessionId: null,
+  httpSessionProxyKey: null,
   lastResponse: null,
   sending: false,
   activeDriver: 'http',
@@ -98,7 +114,7 @@ export const useApp = create<AppState>((set, get) => ({
     rpc.connect()
 
     const stopStatusListener = rpc.onStatus((status) => {
-      if (status === 'closed') set({ status, httpSessionId: null, activeSessionId: null, stream: [], wsFrames: [], mqttMessages: [] })
+      if (status === 'closed') set({ status, ...clearSessionRuntime(), ...clearHttpRuntime() })
       else set({ status })
     })
 
@@ -127,8 +143,8 @@ export const useApp = create<AppState>((set, get) => ({
       }
       if (e.type === 'close') {
         set((s) => ({ logs: pushLog(s.logs, { kind: 'info', text: `${e.driver.toUpperCase()} 连接已关闭` }) }))
-        if (e.sessionId === httpSessionId) set({ httpSessionId: null })
-        if (e.sessionId === get().activeSessionId) set({ activeSessionId: null })
+        if (e.sessionId === httpSessionId) set(clearHttpRuntime())
+        if (e.sessionId === get().activeSessionId) set(clearSessionRuntime())
       }
       if (e.sessionId === activeSessionId && e.driver === 'mqtt' && e.type === 'message') {
         const d = (e.data ?? {}) as Omit<MqttMessageEntry, 'id' | 'time' | 'direction'>
@@ -200,18 +216,27 @@ export const useApp = create<AppState>((set, get) => ({
         }),
       }))
       const data = { method: req.method, url: req.url, headers, body: req.body || undefined }
+      const key = proxyKey(req.proxy)
       const createHttpSession = async () => {
-        const r = await rpc.call<{ sessionId: string }>('session.create', { driver: 'http', config: {} })
-        set({ httpSessionId: r.sessionId })
+        const config = req.proxy ? { proxy: req.proxy } : {}
+        const r = await rpc.call<{ sessionId: string }>('session.create', { driver: 'http', config })
+        set({ httpSessionId: r.sessionId, httpSessionProxyKey: key })
         return r.sessionId
       }
       let sid = get().httpSessionId
+      // 代理配置变更（含「从有代理改为无代理」）时，旧会话的 Transport/Tunnel 已固化，必须重建。
+      if (sid && get().httpSessionProxyKey !== key) {
+        try { await rpc.call('session.close', { sessionId: sid }) } catch { /* 会话可能已失效 */ }
+        set(clearHttpRuntime())
+        sid = null
+      }
       if (!sid) sid = await createHttpSession()
       try {
         await rpc.call('session.send', { sessionId: sid, data })
       } catch (err) {
         if (!(err instanceof Error) || !/session not found/.test(err.message)) throw err
-        set({ httpSessionId: null })
+        // session not found：重建会话，重试必须带同一份代理配置。
+        set(clearHttpRuntime())
         sid = await createHttpSession()
         await rpc.call('session.send', { sessionId: sid, data })
       }
@@ -231,14 +256,17 @@ export const useApp = create<AppState>((set, get) => ({
   clearResponse: () => set({ lastResponse: null }),
   setActiveDriver: (activeDriver) => {
     const sessionId = get().activeSessionId
-    set({ activeDriver, activeSessionId: null, stream: [], wsFrames: [], mqttMessages: [] })
+    const httpSessionId = get().httpSessionId
+    // 切换驱动：两个会话槽位都要关闭并清理，避免 HTTP 代理隧道在后端残留。
+    set({ activeDriver, ...clearSessionRuntime(), ...clearHttpRuntime() })
     if (sessionId) void rpc.call('session.close', { sessionId }).catch((err) => {
       set((s) => ({ logs: pushLog(s.logs, { kind: 'error', text: `关闭会话失败: ${err instanceof Error ? err.message : String(err)}` }) }))
     })
+    if (httpSessionId) void rpc.call('session.close', { sessionId: httpSessionId }).catch(() => { /* 会话可能已失效 */ })
   },
   createSession: async (driver, config) => {
     const oldSessionId = get().activeSessionId
-    set({ activeSessionId: null, stream: [], wsFrames: [], mqttMessages: [] })
+    set(clearSessionRuntime())
     if (oldSessionId) {
       try { await rpc.call('session.close', { sessionId: oldSessionId }) }
       catch (err) { set((s) => ({ logs: pushLog(s.logs, { kind: 'error', text: `关闭旧会话失败: ${err instanceof Error ? err.message : String(err)}` }) })) }
@@ -254,7 +282,9 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (err) {
       if (!(err instanceof Error) || !err.message.includes('session not found')) throw err
     }
-    if (get().activeSessionId === sessionId) set({ activeSessionId: null })
+    // 主动断开：会话归属的运行时状态一并清理，避免下次连接看到上一次的数据。
+    if (get().activeSessionId === sessionId) set(clearSessionRuntime())
+    if (get().httpSessionId === sessionId) set(clearHttpRuntime())
   },
   clearStream: () => set({ stream: [] }),
   clearWsFrames: () => set({ wsFrames: [] }),

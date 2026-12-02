@@ -6,14 +6,17 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	paho5 "github.com/eclipse/paho.golang/autopaho"
+	"github.com/eclipse/paho.golang/packets"
 	paho5msg "github.com/eclipse/paho.golang/paho"
 	paho "github.com/eclipse/paho.mqtt.golang"
+	"webutils/internal/netproxy"
 	"webutils/internal/session"
 )
 
@@ -23,19 +26,20 @@ func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "mqtt" }
 
 type Config struct {
-	URL           string `json:"url"`
-	Version       string `json:"version"`
-	ClientID      string `json:"clientId"`
-	Username      string `json:"username"`
-	Password      string `json:"password"`
-	CleanStart    bool   `json:"cleanStart"`
-	KeepAlive     int    `json:"keepAlive"`
-	SkipTLSVerify bool   `json:"skipTlsVerify"`
-	WillEnabled   bool   `json:"willEnabled"`
-	WillTopic     string `json:"willTopic"`
-	WillPayload   string `json:"willPayload"`
-	WillQoS       byte   `json:"willQos"`
-	WillRetain    bool   `json:"willRetain"`
+	URL           string          `json:"url"`
+	Version       string          `json:"version"`
+	ClientID      string          `json:"clientId"`
+	Username      string          `json:"username"`
+	Password      string          `json:"password"`
+	CleanStart    bool            `json:"cleanStart"`
+	KeepAlive     int             `json:"keepAlive"`
+	SkipTLSVerify bool            `json:"skipTlsVerify"`
+	WillEnabled   bool            `json:"willEnabled"`
+	WillTopic     string          `json:"willTopic"`
+	WillPayload   string          `json:"willPayload"`
+	WillQoS       byte            `json:"willQos"`
+	WillRetain    bool            `json:"willRetain"`
+	Proxy         netproxy.Config `json:"proxy"`
 }
 
 func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit session.EventHandler) (session.Session, error) {
@@ -67,6 +71,9 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 		}
 	}
 	if _, err := parseBrokerURL(cfg.URL); err != nil {
+		return nil, err
+	}
+	if err := cfg.Proxy.Validate(); err != nil {
 		return nil, err
 	}
 	if cfg.Version == "5.0" {
@@ -176,6 +183,26 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 	if u, _ := parseBrokerURL(cfg.URL); u.Scheme == "mqtts" {
 		o.SetTLSConfig(&tls.Config{InsecureSkipVerify: cfg.SkipTLSVerify, ServerName: u.Hostname()}) // #nosec G402 -- 用户显式选择跳过证书校验
 	}
+	if cfg.Proxy.Enabled() {
+		// 自定义拨号完全替换库内建连（含库内的 env 代理逻辑）。钩子收到的是原始
+		// broker URL，scheme 仍是 mqtts —— 转换在库内 openConnection 里，已被我们绕过。
+		proxyCfg := cfg.Proxy
+		o.SetCustomOpenConnectionFn(func(uri *url.URL, opt paho.ClientOptions) (net.Conn, error) {
+			conn, err := proxyCfg.DialContext(context.Background(), "tcp", uri.Host)
+			if err != nil {
+				return nil, err
+			}
+			if isTLSScheme(uri.Scheme) {
+				tc := tls.Client(conn, opt.TLSConfig)
+				if err := tc.Handshake(); err != nil {
+					_ = conn.Close()
+					return nil, err
+				}
+				return tc, nil
+			}
+			return conn, nil // legacy 是单写者模型，无需 ThreadSafeConn 包装
+		})
+	}
 	s := &Session{id: id, version: cfg.Version, emit: emit}
 	o.SetDefaultPublishHandler(func(_ paho.Client, m paho.Message) {
 		s.emitJSON(session.EventMessage, "in", map[string]any{"topic": m.Topic(), "payload": string(m.Payload()), "qos": m.Qos(), "retain": m.Retained()})
@@ -223,6 +250,32 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 	if useTLS {
 		ac.TlsCfg = &tls.Config{InsecureSkipVerify: cfg.SkipTLSVerify, ServerName: u.Hostname()} // #nosec G402 -- 用户显式选择跳过证书校验
 	}
+	if cfg.Proxy.Enabled() {
+		// 自定义拨号完全替换库内建连。openV5 已把 mqtts 改写成 tls，所以这里判 tls。
+		// 钩子绕过库内 TLS，必须自己握手；v5 多 goroutine 直接并发写 Conn，
+		// packets.Write 靠 sync.Locker 鸭子类型加锁，故最外层必须包 NewThreadSafeConn。
+		proxyCfg := cfg.Proxy
+		ac.AttemptConnection = func(ctx context.Context, acfg paho5.ClientConfig, target *url.URL) (net.Conn, error) {
+			conn, err := proxyCfg.DialContext(ctx, "tcp", target.Host)
+			if err != nil {
+				return nil, err
+			}
+			var out net.Conn = conn
+			if strings.EqualFold(target.Scheme, "tls") {
+				tlsCfg := acfg.TlsCfg
+				if tlsCfg == nil {
+					tlsCfg = &tls.Config{ServerName: target.Hostname()}
+				}
+				tc := tls.Client(conn, tlsCfg)
+				if err := tc.HandshakeContext(ctx); err != nil {
+					_ = conn.Close()
+					return nil, err
+				}
+				out = tc
+			}
+			return packets.NewThreadSafeConn(out), nil
+		}
+	}
 	// RPC 会话创建的 ctx 会在 Open 返回后取消，MQTT 连接则应持续到 Session.Close。
 	connectionCtx, cancelConnection := context.WithCancel(context.Background())
 	cm, err := paho5.NewConnection(connectionCtx, ac)
@@ -246,6 +299,15 @@ func parseBrokerURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("MQTT 地址必须是 mqtt://host:port 或 mqtts://host:port")
 	}
 	return u, nil
+}
+
+// isTLSScheme 判断 legacy 钩子收到的原始 broker scheme 是否需要 TLS。
+func isTLSScheme(scheme string) bool {
+	switch strings.ToLower(scheme) {
+	case "mqtts", "tls", "ssl", "tcps", "mqtt+ssl":
+		return true
+	}
+	return false
 }
 
 func (s *Session) emitJSON(typ, direction string, v any) {
