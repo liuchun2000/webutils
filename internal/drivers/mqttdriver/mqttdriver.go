@@ -25,6 +25,13 @@ import (
 // time.NewTicker 会 panic，且发生在库自建的 goroutine 里，上层 recover 拦不住。
 const maxKeepAliveSeconds = 3600
 
+// connectTimeout 是一次 MQTT 连接（代理拨号 + TLS 握手 + CONNACK 等待）的上限。
+// 必须覆盖整条链路：legacy 的 CustomOpenConnectionFn 与 v5 的 AttemptConnection
+// 都跑在库自建的后台 goroutine 里，Open 返回后仍可能继续；若拨号 ctx 没有
+// deadline（尤其 context.Background()），静默 SOCKS5 代理会让 goroutine 永久
+// 挂起、连接不释放，每点一次连接就泄漏一条。声明为变量便于单测注入更短的值。
+var connectTimeout = 10 * time.Second
+
 type Driver struct{}
 
 func New() *Driver             { return &Driver{} }
@@ -185,6 +192,9 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 	o := paho.NewClientOptions().AddBroker(cfg.URL).SetClientID(cfg.ClientID).SetUsername(cfg.Username).SetPassword(cfg.Password)
 	o.SetCleanSession(cfg.CleanStart).SetKeepAlive(time.Duration(cfg.KeepAlive) * time.Second).SetAutoReconnect(false)
 	o.SetProtocolVersion(map[string]uint{"3.1": 3, "3.1.1": 4}[cfg.Version])
+	// 默认 30s 的 CONNACK 等待会让失败的后台连接 goroutine 多存活 20s；
+	// 与整体 connectTimeout 对齐，保证 Open 返回后 goroutine 很快退出。
+	o.SetConnectTimeout(connectTimeout)
 	if cfg.WillEnabled {
 		o.SetWill(cfg.WillTopic, cfg.WillPayload, cfg.WillQoS, cfg.WillRetain)
 	}
@@ -195,14 +205,22 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 		// 自定义拨号完全替换库内建连（含库内的 env 代理逻辑）。钩子收到的是原始
 		// broker URL，scheme 仍是 mqtts —— 转换在库内 openConnection 里，已被我们绕过。
 		proxyCfg := cfg.Proxy
+		proxyCfg.Timeout = connectTimeout
 		o.SetCustomOpenConnectionFn(func(uri *url.URL, opt paho.ClientOptions) (net.Conn, error) {
-			conn, err := proxyCfg.DialContext(context.Background(), "tcp", uri.Host)
+			// 不能用 context.Background()：x/net 的 socks 实现在 ctx == Background
+			// 时不启动 ctx.Done 监听，静默 SOCKS5 代理会让这个后台连接 goroutine
+			// 永久挂起、连接不释放。改用 Open 的 RPC ctx 派生限时 dialCtx：
+			// 拨号有 connectTimeout 上限，Open 返回后网关 cancel 该 ctx 还能
+			// 立即中止仍在拨号的 goroutine。
+			dialCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+			defer cancel()
+			conn, err := proxyCfg.DialContext(dialCtx, "tcp", uri.Host)
 			if err != nil {
 				return nil, err
 			}
 			if isTLSScheme(uri.Scheme) {
 				tc := tls.Client(conn, opt.TLSConfig)
-				if err := tc.Handshake(); err != nil {
+				if err := tc.HandshakeContext(dialCtx); err != nil {
 					_ = conn.Close()
 					return nil, err
 				}
@@ -222,7 +240,7 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 	})
 	client := paho.NewClient(o)
 	token := client.Connect()
-	if !token.WaitTimeout(10 * time.Second) {
+	if !token.WaitTimeout(connectTimeout) {
 		return nil, fmt.Errorf("MQTT 连接超时")
 	}
 	if err := token.Error(); err != nil {
@@ -263,8 +281,14 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 		// 钩子绕过库内 TLS，必须自己握手；v5 多 goroutine 直接并发写 Conn，
 		// packets.Write 靠 sync.Locker 鸭子类型加锁，故最外层必须包 NewThreadSafeConn。
 		proxyCfg := cfg.Proxy
-		ac.AttemptConnection = func(ctx context.Context, acfg paho5.ClientConfig, target *url.URL) (net.Conn, error) {
-			conn, err := proxyCfg.DialContext(ctx, "tcp", target.Host)
+		proxyCfg.Timeout = connectTimeout
+		ac.AttemptConnection = func(connCtx context.Context, acfg paho5.ClientConfig, target *url.URL) (net.Conn, error) {
+			// paho5 传入的 connCtx 来自长连接生命周期 context，通常没有 deadline；
+			// 静默代理会让 AttemptConnection 永久挂起。派生限时 ctx 同时覆盖
+			// 代理拨号与 TLS 握手；连接建立后库只持有 net.Conn，不依赖该 ctx。
+			dialCtx, cancel := context.WithTimeout(connCtx, connectTimeout)
+			defer cancel()
+			conn, err := proxyCfg.DialContext(dialCtx, "tcp", target.Host)
 			if err != nil {
 				return nil, err
 			}
@@ -275,7 +299,7 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 					tlsCfg = &tls.Config{ServerName: target.Hostname()}
 				}
 				tc := tls.Client(conn, tlsCfg)
-				if err := tc.HandshakeContext(ctx); err != nil {
+				if err := tc.HandshakeContext(dialCtx); err != nil {
 					_ = conn.Close()
 					return nil, err
 				}
@@ -292,7 +316,12 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 		return nil, err
 	}
 	s = &Session{id: id, version: cfg.Version, emit: emit, v5: cm, v5Cancel: cancelConnection}
-	if err := cm.AwaitConnection(ctx); err != nil {
+	// 自动重连会一直尝试连接，若不加限制会等到网关 120s RPC ctx 超时。
+	// 用 connectTimeout 限时；失败时下面的 cancelConnection + Disconnect 会
+	// 停掉后台拨号，避免残留连接与 goroutine。
+	awaitCtx, cancelAwait := context.WithTimeout(ctx, connectTimeout)
+	defer cancelAwait()
+	if err := cm.AwaitConnection(awaitCtx); err != nil {
 		cancelConnection()
 		_ = cm.Disconnect(context.Background())
 		return nil, err

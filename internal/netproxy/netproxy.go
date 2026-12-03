@@ -27,8 +27,14 @@ import (
 	"golang.org/x/net/proxy"
 )
 
-// defaultTimeout 是未指定 Timeout 时的拨号 / 代理握手超时。
-const defaultTimeout = 10 * time.Second
+// DefaultDialTimeout 是 session.create 阶段各驱动为代理拨号设置的默认上限。
+// 网关给 session.create 的 ctx 带 120s deadline，而 effectiveTimeout 会优先采用
+// 更长的 ctx 剩余时间；若驱动不显式收紧，静默代理会让用户转圈两分钟。
+// 各驱动在 Open 时把它写入 Config.Timeout，把 120s 收紧到 10s。
+const DefaultDialTimeout = 10 * time.Second
+
+// defaultTimeout 是未指定 Timeout 且调用方 ctx 无 deadline 时的拨号 / 握手超时。
+const defaultTimeout = DefaultDialTimeout
 
 // Config 是代理配置，通常嵌在各驱动的 Config 中（JSON 字段 proxy）。
 type Config struct {
@@ -38,25 +44,54 @@ type Config struct {
 	Username string `json:"username,omitempty"` // 代理用户名（可选）
 	Password string `json:"password,omitempty"` // 代理密码（可选）
 
-	// Timeout 覆盖内部拨号与代理握手超时；<=0 时使用 defaultTimeout。
-	// 不参与 JSON 序列化，由调用方（如 tcpdriver）按请求参数设置，
-	// 避免所有协议都被写死成 defaultTimeout。
+	// Timeout 覆盖内部拨号与代理握手超时；<=0 时回落到调用方 ctx 的 deadline
+	// 或 defaultTimeout。不参与 JSON 序列化，由调用方（tcpdriver 的 timeoutMs、
+	// ws/ssh/mqtt 的拨号上限）按请求设置，避免所有协议都被写死成 defaultTimeout。
 	Timeout time.Duration `json:"-"`
 }
 
-// effectiveTimeout 取「配置超时」与「调用方 ctx 剩余时间」中更短的一个，
-// 保证调用方设了更紧的 deadline 时不会被内部超时拖长。
-func (c Config) effectiveTimeout(ctx context.Context) time.Duration {
-	t := defaultTimeout
-	if c.Timeout > 0 {
-		t = c.Timeout
+// dialTimeoutKey 用于在 http.Transport 的 DialContext 里传递每次请求的超时。
+// Go 1.21+ 的 Transport 用 context.WithoutCancel(req.Context()) 派生拨号 ctx，
+// 它保留 value 但丢弃 deadline 与取消：netproxy 无法从 ctx.Deadline() 读到
+// timeoutMs，必须由驱动通过 WithDialTimeout 显式写入，否则会回落到 10s 默认值，
+// 把用户设置的大 timeoutMs 截断。
+type dialTimeoutKey struct{}
+
+// WithDialTimeout 把本次请求的拨号 / 代理握手超时写入 ctx，供 HTTPTransport
+// 的 DialContext 读取。d<=0 时不设置（沿用 Config.Timeout 或默认上限）。
+func WithDialTimeout(ctx context.Context, d time.Duration) context.Context {
+	if d <= 0 {
+		return ctx
 	}
+	return context.WithValue(ctx, dialTimeoutKey{}, d)
+}
+
+func dialTimeoutFromContext(ctx context.Context) time.Duration {
+	d, _ := ctx.Value(dialTimeoutKey{}).(time.Duration)
+	return d
+}
+
+// effectiveTimeout 决定本次拨号与代理握手允许的最长时间。
+//
+// 优先级：调用方 ctx 的剩余时间（httpdriver 把 timeoutMs 放进 request ctx，
+// 可达 1 小时）> Config.Timeout（驱动显式设置的拨号上限）> defaultTimeout。
+// 早期实现先以 defaultTimeout 为基准再取较小值，会把 ctx 里更长的 deadline
+// 砍成 10s，导致 HTTP 的大 timeoutMs 失效；这里改成「谁更紧谁生效」，但只在
+// 更紧的一方确实存在时才收紧。
+func (c Config) effectiveTimeout(ctx context.Context) time.Duration {
 	if dl, ok := ctx.Deadline(); ok {
-		if d := time.Until(dl); d > 0 && d < t {
+		if d := time.Until(dl); d > 0 {
+			if c.Timeout > 0 && c.Timeout < d {
+				return c.Timeout
+			}
 			return d
 		}
+		return time.Millisecond // deadline 已过，交给下游立即报 ctx 错误
 	}
-	return t
+	if c.Timeout > 0 {
+		return c.Timeout
+	}
+	return defaultTimeout
 }
 
 // hasControlChars 报告字符串是否含 ASCII 控制字符或 DEL（含 CR/LF/NUL）。
@@ -138,13 +173,21 @@ func (c Config) DialContext(ctx context.Context, network, addr string) (net.Conn
 		return nil, fmt.Errorf("netproxy: unsupported network %q", network)
 	}
 	timeout := c.effectiveTimeout(ctx)
+	// 统一派生带 deadline 的 ctx 贯穿三条路径。x/net 的 SOCKS5 实现只在
+	// ctx.Deadline() 存在时才给握手 conn 设 deadline，且 ctx == Background 时
+	// 连 ctx.Done 监听 goroutine 都不启动——静默代理会让 greeting/认证/CONNECT
+	// reply 永久挂起并泄漏连接。派生后既保证握手有 deadline，也让取消能打断读写。
+	// connect 成功后库会清掉 deadline 并结束监听 goroutine，故 defer cancel 不会
+	// 影响已建立的长连接。
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	switch normalizeType(c.Type) {
 	case "direct":
-		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
+		return (&net.Dialer{Timeout: timeout}).DialContext(dialCtx, network, addr)
 	case "socks5", "socks5h":
-		return c.dialSOCKS5(ctx, addr, timeout, normalizeType(c.Type) == "socks5")
+		return c.dialSOCKS5(dialCtx, addr, timeout, normalizeType(c.Type) == "socks5")
 	case "http", "https":
-		return c.dialHTTPConnect(ctx, addr, timeout, normalizeType(c.Type) == "https")
+		return c.dialHTTPConnect(dialCtx, addr, timeout, normalizeType(c.Type) == "https")
 	default:
 		return nil, fmt.Errorf("netproxy: unsupported proxy type %q", c.Type)
 	}
@@ -169,6 +212,9 @@ func (c Config) dialSOCKS5(ctx context.Context, target string, timeout time.Dura
 	if !ok {
 		return nil, fmt.Errorf("netproxy: socks5 dialer has no context support")
 	}
+	// ctx 必须是 DialContext 派生的 dialCtx（带 Deadline 且 != Background）：
+	// socks 库据此给握手 conn 设 deadline，并启动 ctx.Done 监听 goroutine 在
+	// 取消时强制打断读写；成功后库会清 deadline 并结束监听，长连接不受影响。
 	return cd.DialContext(ctx, "tcp", target)
 }
 
@@ -221,6 +267,10 @@ func (c Config) dialHTTPConnect(ctx context.Context, target string, timeout time
 			_ = raw.Close()
 		}
 	}()
+	// http.ReadResponse 不响应 ctx 取消，把 ctx 取消/超时桥接到关闭连接。
+	// defer stop 保证握手成功返回后 DialContext 里的 cancel 不会关掉长连接。
+	stopCancel := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stopCancel()
 
 	// 握手（含等待 CONNECT 响应）同样受调用方超时约束；成功后必须清掉 deadline，
 	// 否则会把这个短超时带到后续的长连接上。
@@ -242,6 +292,11 @@ func (c Config) dialHTTPConnect(ctx context.Context, target string, timeout time
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("netproxy: proxy CONNECT failed: %s", resp.Status)
+	}
+	// deadline 与 ctx deadline 可能同时到期：确认 ctx 仍有效，避免把一条已被
+	// 取消桥接关闭的连接当成成功返回。
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	_ = raw.SetDeadline(time.Time{})
 	failed = false
@@ -270,7 +325,20 @@ func HTTPTransport(c Config) (*http.Transport, error) {
 		return tr, nil
 	}
 	tr.Proxy = nil
-	tr.DialContext = c.DialContext
+	// Transport 传给 DialContext 的 ctx 由 WithoutCancel 派生，没有 deadline；
+	// 从 ctx value 读取 httpdriver 写入的 timeoutMs 覆盖 Config.Timeout。
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		cfg := c
+		if d := dialTimeoutFromContext(ctx); d > 0 {
+			cfg.Timeout = d
+		}
+		return cfg.DialContext(ctx, network, addr)
+	}
+	// DefaultTransport 的 TLSHandshakeTimeout 是 10s，会把用户设置的更大
+	// timeoutMs 截断：经 CONNECT 隧道连 https 目标时，TLS 握手发生在
+	// DialContext 返回之后，不受代理拨号超时控制。置 0 让每次请求的 ctx
+	// （httpdriver 已把 timeoutMs 放进 request ctx）统一约束整条链路。
+	tr.TLSHandshakeTimeout = 0
 	return tr, nil
 }
 
@@ -286,5 +354,10 @@ func WebsocketDialer(c Config) (*websocket.Dialer, error) {
 	}
 	d.Proxy = nil
 	d.NetDialContext = c.DialContext
+	// 拨号之外还有 WS 协议握手（等待 101 响应），默认 45s 会让「代理通了但目标
+	// 静默」继续转圈；与拨号共用同一个上限，未显式配置时保持库默认值。
+	if c.Timeout > 0 {
+		d.HandshakeTimeout = c.Timeout
+	}
 	return &d, nil
 }

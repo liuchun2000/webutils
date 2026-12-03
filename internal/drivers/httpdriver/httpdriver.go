@@ -112,6 +112,10 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// Go 1.21+ 的 http.Transport 用 WithoutCancel 派生拨号 ctx，会丢掉
+	// deadline；把 timeoutMs 放进 ctx value，让 netproxy 的 DialContext
+	// 仍能拿到真实的请求超时，而不是回落到内部 10s 默认值。
+	ctx = netproxy.WithDialTimeout(ctx, timeout)
 
 	httpReq, err := http.NewRequestWithContext(ctx, strings.ToUpper(req.Method), req.URL, strings.NewReader(req.Body))
 	if err != nil {

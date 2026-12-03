@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
 )
 
 func TestValidate(t *testing.T) {
@@ -486,5 +485,147 @@ func TestHTTPTransportAndWebsocketDialer(t *testing.T) {
 	}
 	if dDefault.Proxy == nil {
 		t.Fatal("default websocket dialer lost ProxyFromEnvironment")
+	}
+}
+
+// silentProxyListener 起一个 accept 后完全不回 greeting / CONNECT 响应的假代理，
+// 用来模拟「代理能连上但握手静默」的挂起场景。
+func silentProxyListener(t *testing.T) net.Listener {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = io.Copy(io.Discard, c) // 保持沉默，直到对端关闭
+			}()
+		}
+	}()
+	return l
+}
+
+func TestDialSOCKS5HandshakeHonorsTimeout(t *testing.T) {
+	l := silentProxyListener(t)
+	cfg := cfgFor(l.Addr().String(), "socks5h", "", "")
+	cfg.Timeout = 150 * time.Millisecond
+	// 必须用 Background：若 DialContext 没有派生带 deadline 的 dialCtx，
+	// x/net 的 socks 实现既不会给握手 conn 设 deadline，也不会启动
+	// ctx.Done 监听 goroutine，这个调用会永久挂起并泄漏连接。
+	done := make(chan error, 1)
+	go func() {
+		_, err := cfg.DialContext(context.Background(), "tcp", "example.com:443")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected SOCKS5 handshake timeout")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SOCKS5 handshake ignored Config.Timeout (hung > 3s)")
+	}
+}
+
+func TestDialSOCKS5HandshakeHonorsCtxDeadline(t *testing.T) {
+	l := silentProxyListener(t)
+	cfg := cfgFor(l.Addr().String(), "socks5h", "", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	t0 := time.Now()
+	_, err := cfg.DialContext(ctx, "tcp", "example.com:443")
+	if err == nil {
+		t.Fatal("expected SOCKS5 handshake timeout")
+	}
+	if elapsed := time.Since(t0); elapsed > 2*time.Second {
+		t.Fatalf("ctx deadline not honored: took %v", elapsed)
+	}
+}
+
+func TestEffectiveTimeoutKeepsLongDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// HTTP 的 request ctx 带 timeoutMs（可达 1 小时），不能被内部
+	// defaultTimeout 砍成 10s。
+	if got := (Config{}).effectiveTimeout(ctx); got < 25*time.Second {
+		t.Fatalf("long ctx deadline truncated to %v", got)
+	}
+	// 驱动显式设置的更紧上限仍应生效（session.create 的 120s ctx 靠它收紧）。
+	if got := (Config{Timeout: 2 * time.Second}).effectiveTimeout(ctx); got != 2*time.Second {
+		t.Fatalf("explicit timeout = %v, want 2s", got)
+	}
+}
+
+func TestWebsocketDialerUsesTimeoutAsHandshakeTimeout(t *testing.T) {
+	cfg := Config{Type: "socks5h", Host: "127.0.0.1", Port: 1080, Timeout: 2 * time.Second}
+	d, err := WebsocketDialer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.HandshakeTimeout != 2*time.Second {
+		t.Fatalf("HandshakeTimeout = %v, want 2s", d.HandshakeTimeout)
+	}
+	dDefault, err := WebsocketDialer(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dDefault.HandshakeTimeout <= 0 {
+		t.Fatal("default websocket dialer lost its handshake timeout")
+	}
+}
+
+func TestHTTPTransportDoesNotClampTLSHandshake(t *testing.T) {
+	cfg := Config{Type: "http", Host: "127.0.0.1", Port: 8080}
+	tr, err := HTTPTransport(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.TLSHandshakeTimeout != 0 {
+		t.Fatalf("TLSHandshakeTimeout = %v, want 0 (ctx-driven)", tr.TLSHandshakeTimeout)
+	}
+	// 未配置代理时保留库默认行为，不改动既有环境变量代理路径。
+	trDefault, err := HTTPTransport(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trDefault.TLSHandshakeTimeout == 0 {
+		t.Fatal("default transport lost its TLS handshake timeout")
+	}
+}
+
+func TestHTTPTransportReadsDialTimeoutFromContext(t *testing.T) {
+	l := silentProxyListener(t) // 静默，不回 CONNECT 响应
+	cfg := cfgFor(l.Addr().String(), "http", "", "")
+	tr, err := HTTPTransport(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟 httpdriver：request ctx 的 deadline 会被 Transport 的
+	// WithoutCancel 丢弃，只有 value 能传到 DialContext。
+	ctx := WithDialTimeout(context.Background(), 200*time.Millisecond)
+	t0 := time.Now()
+	_, err = tr.DialContext(ctx, "tcp", "example.com:443")
+	if err == nil {
+		t.Fatal("expected CONNECT handshake timeout")
+	}
+	if elapsed := time.Since(t0); elapsed > 2*time.Second {
+		t.Fatalf("dial timeout from ctx value not honored: took %v (would be ~10s)", elapsed)
+	}
+}
+
+func TestWithDialTimeoutIgnoresNonPositive(t *testing.T) {
+	ctx := WithDialTimeout(context.Background(), 0)
+	if got := dialTimeoutFromContext(ctx); got != 0 {
+		t.Fatalf("non-positive duration stored: %v", got)
+	}
+	if got := dialTimeoutFromContext(WithDialTimeout(context.Background(), 3*time.Second)); got != 3*time.Second {
+		t.Fatalf("dial timeout = %v, want 3s", got)
 	}
 }

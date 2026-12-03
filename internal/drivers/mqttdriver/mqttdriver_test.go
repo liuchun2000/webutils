@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,4 +108,65 @@ func TestConnectV5FromEnv(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// silentSOCKS5Proxy 起一个 accept 后不回 greeting 的假 SOCKS5 服务端，
+// 并统计当前活跃连接数，用于验证连接失败后底层 conn 会被释放。
+func silentSOCKS5Proxy(t *testing.T) (host string, port int, active *atomic.Int64) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	active = &atomic.Int64{}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			active.Add(1)
+			go func() {
+				defer active.Add(-1)
+				defer c.Close()
+				_, _ = io.Copy(io.Discard, c) // 静默：不回 SOCKS5 greeting
+			}()
+		}
+	}()
+	h, p, _ := net.SplitHostPort(l.Addr().String())
+	fmt.Sscanf(p, "%d", &port)
+	return h, port, active
+}
+
+func TestProxyConnectDoesNotLeakConnections(t *testing.T) {
+	old := connectTimeout
+	connectTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { connectTimeout = old })
+
+	host, port, active := silentSOCKS5Proxy(t)
+	// Open 用 context.Background()：这正是修复前 CustomOpenConnectionFn
+	// 把 Background 一路传进 socks 库、导致后台 goroutine 永久挂起的场景。
+	for _, version := range []string{"3.1.1", "5.0"} {
+		for i := 0; i < 3; i++ {
+			cfg := fmt.Sprintf(`{"url":"mqtt://127.0.0.1:1883","version":%q,"proxy":{"type":"socks5h","host":%q,"port":%d}}`, version, host, port)
+			t0 := time.Now()
+			_, err := New().Open(context.Background(), fmt.Sprintf("leak-%s-%d", version, i), []byte(cfg), func(session.Event) {})
+			if err == nil {
+				t.Fatalf("version %s #%d: expected connect failure against silent proxy", version, i)
+			}
+			if elapsed := time.Since(t0); elapsed > 3*time.Second {
+				t.Fatalf("version %s #%d: connect took %v (dial ctx has no deadline?)", version, i, elapsed)
+			}
+		}
+	}
+	// paho 的后台连接 goroutine 可能比 RPC 返回稍晚收尾，等连接全部关闭。
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if active.Load() == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("silent proxy still holds %d live connections (leak)", active.Load())
 }

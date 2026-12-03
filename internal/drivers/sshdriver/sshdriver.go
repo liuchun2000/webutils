@@ -21,6 +21,11 @@ type Driver struct{}
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "ssh" }
 
+// dialTimeout 是 session.create 阶段代理拨号的上限（SSH 协议握手另有 10s）。
+// 网关 ctx 有 120s deadline，不显式收紧会让静默 SOCKS5 代理挂到两分钟。
+// 声明为变量便于单测注入更短的值；生产使用 netproxy.DefaultDialTimeout。
+var dialTimeout = netproxy.DefaultDialTimeout
+
 type Config struct {
 	Host               string `json:"host"`
 	Port               int    `json:"port"`
@@ -63,6 +68,9 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	if err := proxyCfg.Validate(); err != nil {
 		return nil, err
 	}
+	// 把网关 120s 的 session.create ctx 收紧到拨号上限；SOCKS5 的
+	// greeting/认证/CONNECT reply 阶段由 DialContext 派生的 dialCtx 约束。
+	proxyCfg.Timeout = dialTimeout
 	conn, err := proxyCfg.DialContext(ctx, "tcp", target)
 	if err != nil {
 		return nil, err

@@ -20,6 +20,11 @@ type Driver struct{}
 
 const maxHeartbeatMs = 3_600_000
 
+// dialTimeout 是 session.create 阶段「代理拨号 + WS 协议握手」的上限。
+// 网关 ctx 有 120s deadline，不显式收紧会让静默代理把连接挂到两分钟。
+// 声明为变量便于单测注入更短的值；生产使用 netproxy.DefaultDialTimeout。
+var dialTimeout = netproxy.DefaultDialTimeout
+
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "ws" }
 
@@ -67,6 +72,9 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	if err := cfg.Proxy.Validate(); err != nil {
 		return nil, err
 	}
+	// 把网关 120s 的 session.create ctx 收紧到拨号上限；WebsocketDialer
+	// 会同时把它用作握手超时，避免「代理通了但目标静默」继续转圈。
+	cfg.Proxy.Timeout = dialTimeout
 	dialer, err := netproxy.WebsocketDialer(cfg.Proxy)
 	if err != nil {
 		return nil, err
