@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 	"webutils/internal/netproxy"
@@ -112,7 +113,7 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 		_ = client.Close()
 		return nil, err
 	}
-	if err = ch.RequestPty("xterm", 24, 80, ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 14400, ssh.TTY_OP_OSPEED: 14400}); err != nil {
+	if err = ch.RequestPty("xterm-256color", 24, 80, ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 14400, ssh.TTY_OP_OSPEED: 14400}); err != nil {
 		_ = client.Close()
 		return nil, err
 	}
@@ -162,11 +163,17 @@ func (s *Session) Send(_ context.Context, raw json.RawMessage) error {
 }
 func (s *Session) readPipe(r io.Reader) {
 	buf := make([]byte, 4096)
+	var carry []byte // 上一次读取中不完整的 UTF-8 尾巴，等下一块拼接
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			b, _ := json.Marshal(map[string]string{"text": string(buf[:n])})
-			s.emit(session.Event{SessionID: s.id, Driver: "ssh", Type: session.EventMessage, Direction: "in", Time: time.Now(), Data: b})
+			data := append(carry, buf[:n]...)
+			cut := completeUTF8Cut(data)
+			carry = append(carry[:0], data[cut:]...)
+			if cut > 0 {
+				b, _ := json.Marshal(map[string]string{"text": string(data[:cut])})
+				s.emit(session.Event{SessionID: s.id, Driver: "ssh", Type: session.EventMessage, Direction: "in", Time: time.Now(), Data: b})
+			}
 		}
 		if err != nil {
 			if err != io.EOF {
@@ -184,6 +191,45 @@ func (s *Session) readPipe(r io.Reader) {
 func (s *Session) emitError(msg string) {
 	b, _ := json.Marshal(map[string]string{"message": msg})
 	s.emit(session.Event{SessionID: s.id, Driver: "ssh", Type: session.EventError, Time: time.Now(), Data: b})
+}
+
+// completeUTF8Cut 返回 data 前缀中完整 UTF-8 序列的长度；末尾被读取边界
+// 截断的多字节字符留在尾部等下一块拼接。若不做此处理，json.Marshal 会把
+// 非法字节替换成 U+FFFD，vi/kubectl edit 的线框字符和中文会花屏。
+func completeUTF8Cut(data []byte) int {
+	n := len(data)
+	if n == 0 {
+		return 0
+	}
+	limit := n - utf8.UTFMax
+	if limit < 0 {
+		limit = 0
+	}
+	for i := n - 1; i >= limit; i-- {
+		b := data[i]
+		if b < 0x80 {
+			return n // ASCII 结尾，整块完整
+		}
+		if b&0xC0 != 0x80 { // 多字节序列的起始字节
+			if i+utf8SeqLen(b) <= n {
+				return n // 末尾序列完整
+			}
+			return i // 序列被截断，从这里切出去
+		}
+	}
+	return n // 末尾全是续字节（异常数据），交给 json 兜底替换
+}
+
+func utf8SeqLen(b byte) int {
+	switch {
+	case b&0xE0 == 0xC0:
+		return 2
+	case b&0xF0 == 0xE0:
+		return 3
+	case b&0xF8 == 0xF0:
+		return 4
+	}
+	return 1
 }
 func (s *Session) Close() error {
 	var err error

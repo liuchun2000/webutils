@@ -42,7 +42,7 @@ export default function SshCommandHistory({
     setTargetKey('all')
   }
 
-  return <aside className="flex min-h-48 flex-col border border-zinc-200 bg-white lg:min-h-0 lg:w-[360px] lg:flex-none">
+  return <aside className="flex min-h-0 max-h-[45%] flex-col border border-zinc-200 bg-white lg:max-h-none lg:w-[360px] lg:flex-none">
     <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs text-zinc-600">
       <span>命令历史 ({records.length})</span>
       <button disabled={selected.size === 0} onClick={deleteSelected} className="text-red-700 disabled:text-zinc-400">删除所选 ({selected.size})</button>

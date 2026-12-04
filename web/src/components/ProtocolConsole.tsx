@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { useApp } from '../store'
+import { useApp, subscribeSshOutput } from '../store'
 import { useSavedValue } from '../lib/savedSettings'
 import { toProxyPayload } from '../lib/proxy'
 import { ProxyFields, useProxyState } from './ProxyFields'
@@ -66,11 +66,22 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
       } else {
         // SSH 驱动仍用扁平代理字段，映射回去以兼容阶段 1 的后端契约。
         const proxy = toProxyPayload(proxyState)
-        await createSession('ssh', {
-          host, port: Number(port), username, password, hostKeyFingerprint,
+        const sshConfig = (fp: string) => ({
+          host, port: Number(port), username, password, hostKeyFingerprint: fp,
           proxyType: proxy?.type ?? '', proxyHost: proxy?.host ?? '', proxyPort: proxy?.port ?? 0,
           proxyUsername: proxy?.username ?? '', proxyPassword: proxy?.password ?? '',
         })
+        try {
+          await createSession('ssh', sshConfig(hostKeyFingerprint))
+        } catch (e) {
+          // TOFU：首次连接（指纹为空）或服务器指纹变更时，后端报错并附带真实指纹，
+          // 自动记录后重试一次，无需用户手动复制粘贴。
+          const msg = e instanceof Error ? e.message : String(e)
+          const m = msg.match(/(首次连接请核对并填写 SSH 主机指纹：|SSH 主机指纹不匹配；当前指纹：)\s*(SHA256:[A-Za-z0-9+/=]+)/)
+          if (!m) throw e
+          setHostKeyFingerprint(m[2])
+          await createSession('ssh', sshConfig(m[2]))
+        }
       }
       setConnected(true)
       setParamsOpen(false)
@@ -163,11 +174,12 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
       {(protocol === 'ssh' || (protocol === 'ws' && wsMode === 'shell')) ? <Suspense fallback={<div className="min-h-0 flex-1 bg-zinc-950" />}><SshTerminal
         key={activeSessionId ?? 'terminal-idle'}
         sessionId={activeSessionId ?? 'terminal-idle'}
-        output={protocol === 'ssh' ? stream : stream.filter(item => item.direction === 'in' && !item.heartbeat)}
+        output={protocol === 'ssh' ? undefined : stream.filter(item => item.direction === 'in' && !item.heartbeat)}
+        subscribe={protocol === 'ssh' ? subscribeSshOutput : undefined}
         interactive={Boolean(activeSessionId)}
         localEcho={protocol === 'ws' && wsMode === 'shell' && wsLocalEcho}
-        onReady={(cols, rows) => protocol === 'ws' && wsMode === 'shell' && activeSessionId
-          ? sendSession(activeSessionId, { message: JSON.stringify({ type: 'resize', cols, rows }) })
+        onReady={(cols, rows) => activeSessionId && (protocol === 'ssh' || (protocol === 'ws' && wsMode === 'shell'))
+          ? sendSession(activeSessionId, protocol === 'ssh' ? { type: 'resize', cols, rows } : { message: JSON.stringify({ type: 'resize', cols, rows }) })
           : Promise.resolve()}
         onInput={(data) => activeSessionId ? sendSession(activeSessionId, protocol === 'ssh' ? { input: data } : { message: data }) : Promise.resolve()}
         onCommand={protocol === 'ssh' ? recordCommand : undefined}

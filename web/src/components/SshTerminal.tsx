@@ -8,6 +8,7 @@ type OutputItem = { id: number; text: string }
 export default function SshTerminal({
   sessionId,
   output,
+  subscribe,
   onInput,
   onCommand,
   onReady,
@@ -17,7 +18,9 @@ export default function SshTerminal({
   localEcho = false,
 }: {
   sessionId: string
-  output: OutputItem[]
+  output?: OutputItem[]
+  /** 输出直通车：提供时输出不经 React state，直接写入终端（SSH 等高频 TUI 场景） */
+  subscribe?: (fn: (text: string) => void) => () => void
   onInput: (data: string) => Promise<void>
   onCommand?: (command: string) => void
   onReady?: (cols: number, rows: number) => Promise<void>
@@ -34,6 +37,7 @@ export default function SshTerminal({
   const callbacksRef = useRef({ onInput, onCommand, onReady, onResize, onError })
   const promptRef = useRef<string | null>(null)
   const localEchoRef = useRef(localEcho)
+  const safeWriteRef = useRef<(text: string) => void>(() => {})
   callbacksRef.current = { onInput, onCommand, onReady, onResize, onError }
   localEchoRef.current = localEcho
 
@@ -54,6 +58,29 @@ export default function SshTerminal({
     terminalRef.current = terminal
     fitRef.current = fit
 
+    // xterm 6 的 write 是异步解析的；解析未完成时调用 resize()（fit.addon 内部）
+    // 会触发 WriteBuffer.flushSync() 同步重入解析器，解析器检测到 improper
+    // continuation 后永久 FAIL——之后所有写入被拒，终端“变砖”（输入正常、
+    // 屏幕永不刷新）。因此所有写入统一走 safeWrite 计数，fit/resize 必须
+    // 等写入队列清空后再执行；期间到达的 fit 请求只保留最后一次。
+    let pendingWrites = 0
+    let parkedFit: (() => void) | null = null
+    const safeWrite = (text: string) => {
+      pendingWrites++
+      terminal.write(text, () => {
+        pendingWrites--
+        if (pendingWrites === 0 && parkedFit) {
+          const run = parkedFit
+          parkedFit = null
+          run()
+        }
+      })
+    }
+    const gateFit = (fn: () => void) => {
+      if (pendingWrites > 0) parkedFit = fn // latest-wins：布局抖动只需最后一次
+      else fn()
+    }
+
     const enqueue = (send: () => Promise<void>) => {
       queueRef.current = queueRef.current.then(send).catch((error: unknown) => {
         callbacksRef.current.onError(error)
@@ -72,7 +99,7 @@ export default function SshTerminal({
       } else if (promptRef.current === null) {
         promptRef.current = readLogicalLine(terminal)
       }
-      if (localEchoRef.current) echoInput(terminal, data)
+      if (localEchoRef.current) echoInput(safeWrite, data)
       enqueue(() => callbacksRef.current.onInput(data))
     })
     const resizeSubscription = terminal.onResize(({ cols, rows }) => {
@@ -83,11 +110,13 @@ export default function SshTerminal({
     let initialSizeSent = false
     const fitTerminal = () => {
       if (!hostRef.current || hostRef.current.clientWidth === 0 || hostRef.current.clientHeight === 0) return
-      fit.fit()
-      if (!initialSizeSent) {
-        initialSizeSent = true
-        enqueue(() => callbacksRef.current.onReady?.(terminal.cols, terminal.rows) ?? Promise.resolve())
-      }
+      gateFit(() => {
+        fit.fit()
+        if (!initialSizeSent) {
+          initialSizeSent = true
+          enqueue(() => callbacksRef.current.onReady?.(terminal.cols, terminal.rows) ?? Promise.resolve())
+        }
+      })
     }
     const resizeObserver = new ResizeObserver(() => {
       cancelAnimationFrame(frame)
@@ -97,8 +126,14 @@ export default function SshTerminal({
     fitTerminal()
     terminal.focus()
 
+    // 直通车输出：后端事件直接写入终端，绕过 React state
+    let unsubOutput: (() => void) | null = null
+    if (subscribe) unsubOutput = subscribe(safeWrite)
+    safeWriteRef.current = safeWrite
+
     return () => {
-      cancelAnimationFrame(frame)
+      unsubOutput?.()
+      parkedFit = null
       resizeObserver.disconnect()
       dataSubscription.dispose()
       resizeSubscription.dispose()
@@ -106,14 +141,14 @@ export default function SshTerminal({
       terminalRef.current = null
       fitRef.current = null
     }
-  }, [sessionId, interactive])
+  }, [sessionId, interactive, subscribe])
 
   useEffect(() => {
-    const terminal = terminalRef.current
-    if (!terminal) return
+    if (!output) return
+    const write = safeWriteRef.current
     for (const item of output) {
       if (item.id <= lastOutputId.current) continue
-      terminal.write(item.text)
+      write(item.text)
       lastOutputId.current = item.id
     }
   }, [output])
@@ -136,9 +171,9 @@ function readLogicalLine(terminal: Terminal): string | null {
   return lines.join('')
 }
 
-function echoInput(terminal: Terminal, data: string) {
-  if (data === '\r') terminal.write('\r\n')
-  else if (data === '\x7f' || data === '\b') terminal.write('\b \b')
-  else if (data === '\x03') terminal.write('^C\r\n')
-  else terminal.write(data)
+function echoInput(write: (text: string) => void, data: string) {
+  if (data === '\r') write('\r\n')
+  else if (data === '\x7f' || data === '\b') write('\b \b')
+  else if (data === '\x03') write('^C\r\n')
+  else write(data)
 }

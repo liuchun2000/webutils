@@ -87,6 +87,19 @@ const pushLog = (logs: LogEntry[], entry: Omit<LogEntry, 'id' | 'time'>): LogEnt
 // 代理配置的签名：未配置代理时返回 null，与「无代理」区分为两种状态。
 const proxyKey = (p?: ProxyConfig): string | null => p ? JSON.stringify(p) : null
 
+// SSH 终端输出直通车。vi/kubectl edit 等全屏 TUI 每秒产生数百个输出块，
+// 若经过 React state 会把渲染吃满并被截断丢块（花屏 + 卡死）。
+// SshTerminal 挂载时订阅，后端事件直接 terminal.write，不进 zustand。
+const sshOutputListeners = new Set<(text: string) => void>()
+export const subscribeSshOutput = (fn: (text: string) => void): (() => void) => {
+  sshOutputListeners.add(fn)
+  return () => { sshOutputListeners.delete(fn) }
+}
+const emitSshOutput = (text: string) => {
+  ;(window as unknown as { __sshEv?: number }).__sshEv = ((window as unknown as { __sshEv?: number }).__sshEv ?? 0) + 1
+  sshOutputListeners.forEach((fn) => fn(text))
+}
+
 // 运行时缓存清理器。localStorage 里的用户设置（含密码）按约定保留，不在此清理。
 // 非 HTTP 会话的运行时状态。
 type SessionRuntime = Pick<AppState, 'activeSessionId' | 'stream' | 'wsFrames' | 'mqttMessages'>
@@ -157,7 +170,13 @@ export const useApp = create<AppState>((set, get) => ({
           time: new Date(e.time).toLocaleTimeString(),
         }].slice(-1000) }))
       }
-      if (e.sessionId === activeSessionId && (e.driver === 'ssh' || e.driver === 'ws' || e.driver === 'tcp' || e.driver === 'udp')) {
+      // SSH 终端输出走直通车，不进 stream（避免高频 setState 与 1000 条截断）。
+      if (e.sessionId === activeSessionId && e.driver === 'ssh') {
+        const d = (e.data ?? {}) as { text?: string; message?: string }
+        const text = d.text ?? d.message ?? (e.type === 'open' ? '会话已建立' : '')
+        if (text && e.type !== 'close') emitSshOutput(text)
+      }
+      if (e.sessionId === activeSessionId && (e.driver === 'ws' || e.driver === 'tcp' || e.driver === 'udp')) {
         const d = (e.data ?? {}) as { text?: string; message?: string; payload?: string; base64?: string; bytes?: number; binary?: boolean; heartbeat?: boolean; control?: boolean; status?: string }
         if (e.driver === 'ws' && e.type === 'frame') {
           const text = d.binary ? `base64: ${d.base64 ?? ''}` : d.message ?? ''
