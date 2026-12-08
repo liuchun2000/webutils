@@ -4,6 +4,14 @@ import { useSavedValue } from '../lib/savedSettings'
 import { toProxyPayload } from '../lib/proxy'
 import { ProxyFields, useProxyState } from './ProxyFields'
 import SshCommandHistory from './SshCommandHistory'
+import SshConnectionHistory from './SshConnectionHistory'
+import {
+  deleteSshConnection,
+  loadSshConnectionHistory,
+  saveSshConnectionHistory,
+  upsertSshConnection,
+  type SshConnectionRecord,
+} from '../lib/sshConnectionHistory'
 import {
   appendSshCommand,
   deleteSshHistory,
@@ -13,6 +21,7 @@ import {
   sshTarget,
   type SshCommandRecord,
 } from '../lib/sshHistory'
+import type { SshTerminalHandle } from './SshTerminal'
 
 const SshTerminal = lazy(() => import('./SshTerminal'))
 
@@ -50,9 +59,14 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
   const [error, setError] = useState('')
   const [sshHistory, setSshHistory] = useState<SshCommandRecord[]>(loadSshHistory)
   const sshHistoryRef = useRef(sshHistory)
+  const [connectionHistory, setConnectionHistory] = useState<SshConnectionRecord[]>(loadSshConnectionHistory)
+  const connectionHistoryRef = useRef(connectionHistory)
+  const [runningCommandId, setRunningCommandId] = useState<string | null>(null)
+  const terminalRef = useRef<SshTerminalHandle>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const framesEndRef = useRef<HTMLDivElement>(null)
   sshHistoryRef.current = sshHistory
+  connectionHistoryRef.current = connectionHistory
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [stream.length])
   useEffect(() => { framesEndRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [wsFrames.length])
   useEffect(() => { setConnected(Boolean(activeSessionId)) }, [activeSessionId])
@@ -66,6 +80,7 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
       } else {
         // SSH 驱动仍用扁平代理字段，映射回去以兼容阶段 1 的后端契约。
         const proxy = toProxyPayload(proxyState)
+        let successfulFingerprint = hostKeyFingerprint
         const sshConfig = (fp: string) => ({
           host, port: Number(port), username, password, hostKeyFingerprint: fp,
           proxyType: proxy?.type ?? '', proxyHost: proxy?.host ?? '', proxyPort: proxy?.port ?? 0,
@@ -79,9 +94,18 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
           const msg = e instanceof Error ? e.message : String(e)
           const m = msg.match(/(首次连接请核对并填写 SSH 主机指纹：|SSH 主机指纹不匹配；当前指纹：)\s*(SHA256:[A-Za-z0-9+/=]+)/)
           if (!m) throw e
-          setHostKeyFingerprint(m[2])
-          await createSession('ssh', sshConfig(m[2]))
+          successfulFingerprint = m[2]
+          setHostKeyFingerprint(successfulFingerprint)
+          await createSession('ssh', sshConfig(successfulFingerprint))
         }
+        // createSession 返回表示 TCP、SSH 握手、PTY 与 Shell 均已完成。
+        const next = upsertSshConnection(connectionHistoryRef.current, {
+          host, port: Number(port), username, password,
+          hostKeyFingerprint: successfulFingerprint, proxy,
+        })
+        connectionHistoryRef.current = next
+        setConnectionHistory(next)
+        saveSshConnectionHistory(next)
       }
       setConnected(true)
       setParamsOpen(false)
@@ -132,6 +156,46 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
     setSshHistory(next)
     saveSshHistory(next)
   }
+  const persistConnectionHistory = (records: SshConnectionRecord[]) => {
+    connectionHistoryRef.current = records
+    setConnectionHistory(records)
+    saveSshConnectionHistory(records)
+  }
+  const selectConnection = (record: SshConnectionRecord) => {
+    setHost(record.host)
+    setPort(String(record.port))
+    setUsername(record.username)
+    setPassword(record.password)
+    setHostKeyFingerprint(record.hostKeyFingerprint)
+    if (record.proxy) {
+      proxySetters.setEnabled(true)
+      proxySetters.setType(record.proxy.type)
+      proxySetters.setHost(record.proxy.host)
+      proxySetters.setPort(String(record.proxy.port))
+      proxySetters.setUsername(record.proxy.username)
+      proxySetters.setPassword(record.proxy.password)
+    } else {
+      proxySetters.setEnabled(false)
+      proxySetters.setType('socks5h')
+      proxySetters.setHost('')
+      proxySetters.setPort('1080')
+      proxySetters.setUsername('')
+      proxySetters.setPassword('')
+    }
+  }
+  const runHistoryCommand = async (record: SshCommandRecord) => {
+    if (!activeSessionId || runningCommandId || record.targetKey !== target.key) return
+    if (!window.confirm(`将在 ${target.label} 执行：\n${record.command}`)) return
+    setRunningCommandId(record.id)
+    setError('')
+    try {
+      await terminalRef.current?.runCommand(record.command)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setRunningCommandId(null)
+    }
+  }
 
   return <div className="flex min-h-0 flex-1 flex-col gap-3">
     {isProbe ? <div className="flex flex-wrap items-end gap-2">
@@ -163,6 +227,13 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
             <ProxyFields state={proxyState} setters={proxySetters} disabled={connected} summary="启用代理（SSH 经 CONNECT / SOCKS5 隧道）" />
           </div>
         </details>
+        <SshConnectionHistory
+          records={connectionHistory}
+          disabled={connected}
+          onSelect={selectConnection}
+          onDelete={(id) => persistConnectionHistory(deleteSshConnection(connectionHistoryRef.current, id))}
+          onClear={() => persistConnectionHistory([])}
+        />
         <button onClick={connected ? disconnect : connect} disabled={busy} className={primaryClass}>{connected ? '断开' : '连接 SSH'}</button>
       </div>
     </div>}
@@ -173,6 +244,7 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
       <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs text-zinc-500"><span>{protocol === 'tcp' || protocol === 'udp' ? '探测结果' : connected ? '交互会话' : '会话输出'}</span><button onClick={clearStream} className="hover:text-zinc-800">清空</button></div>
       {(protocol === 'ssh' || (protocol === 'ws' && wsMode === 'shell')) ? <Suspense fallback={<div className="min-h-0 flex-1 bg-zinc-950" />}><SshTerminal
         key={activeSessionId ?? 'terminal-idle'}
+        ref={protocol === 'ssh' ? terminalRef : undefined}
         sessionId={activeSessionId ?? 'terminal-idle'}
         output={protocol === 'ssh' ? undefined : stream.filter(item => item.direction === 'in' && !item.heartbeat)}
         subscribe={protocol === 'ssh' ? subscribeSshOutput : undefined}
@@ -212,7 +284,15 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
         <div ref={framesEndRef} />
       </div>
     </aside>}
-    {protocol === 'ssh' && <SshCommandHistory records={sshHistory} onDelete={removeCommands} onDeleteTarget={removeTarget} />}
+    {protocol === 'ssh' && <SshCommandHistory
+      records={sshHistory}
+      connected={connected}
+      currentTargetKey={target.key}
+      runningCommandId={runningCommandId}
+      onRun={runHistoryCommand}
+      onDelete={removeCommands}
+      onDeleteTarget={removeTarget}
+    />}
     </div>
   </div>
 }

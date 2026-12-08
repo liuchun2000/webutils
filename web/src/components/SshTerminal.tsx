@@ -1,22 +1,16 @@
-import { useEffect, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 
 type OutputItem = { id: number; text: string }
 
-export default function SshTerminal({
-  sessionId,
-  output,
-  subscribe,
-  onInput,
-  onCommand,
-  onReady,
-  onResize,
-  onError,
-  interactive = true,
-  localEcho = false,
-}: {
+export interface SshTerminalHandle {
+  hasPendingInput: () => boolean
+  runCommand: (command: string) => Promise<void>
+}
+
+const SshTerminal = forwardRef<SshTerminalHandle, {
   sessionId: string
   output?: OutputItem[]
   /** 输出直通车：提供时输出不经 React state，直接写入终端（SSH 等高频 TUI 场景） */
@@ -28,7 +22,18 @@ export default function SshTerminal({
   onError: (error: unknown) => void
   interactive?: boolean
   localEcho?: boolean
-}) {
+}>(function SshTerminal({
+  sessionId,
+  output,
+  subscribe,
+  onInput,
+  onCommand,
+  onReady,
+  onResize,
+  onError,
+  interactive = true,
+  localEcho = false,
+}, ref) {
   const hostRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
@@ -40,6 +45,26 @@ export default function SshTerminal({
   const safeWriteRef = useRef<(text: string) => void>(() => {})
   callbacksRef.current = { onInput, onCommand, onReady, onResize, onError }
   localEchoRef.current = localEcho
+
+  // 历史命令运行复用与键盘输入相同的串行队列。这里不记录命令：
+  // 当前 PTY 会像普通键盘输入一样回显，若确实需要记录，可由现有屏幕读取逻辑处理。
+  useImperativeHandle(ref, () => ({
+    hasPendingInput() {
+      return promptRef.current !== null
+    },
+    runCommand(command: string) {
+      const value = command.trim()
+      if (!value) return Promise.resolve()
+      if (promptRef.current !== null) {
+        return Promise.reject(new Error('终端当前有未提交输入或正在运行程序，请先清空后再运行历史命令'))
+      }
+      const task = queueRef.current.then(() => callbacksRef.current.onInput(`${value}\r`))
+      queueRef.current = task.catch((error: unknown) => {
+        callbacksRef.current.onError(error)
+      })
+      return task
+    },
+  }), [])
 
   useEffect(() => {
     if (!hostRef.current) return
@@ -154,7 +179,9 @@ export default function SshTerminal({
   }, [output])
 
   return <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden bg-zinc-950 p-2" />
-}
+})
+
+export default SshTerminal
 
 function readLogicalLine(terminal: Terminal): string | null {
   const buffer = terminal.buffer.active
