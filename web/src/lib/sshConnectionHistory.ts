@@ -9,6 +9,8 @@ export interface SshConnectionRecord {
   password: string
   hostKeyFingerprint: string
   proxy?: ProxyConfig
+  /** 用户在历史连接条目中填写的用途备注，不参与连接配置 */
+  note: string
   createdAt: string
   lastConnectedAt: string
   connectCount: number
@@ -32,7 +34,10 @@ export function loadSshConnectionHistory(): SshConnectionRecord[] {
     if (!parsed || typeof parsed !== 'object') return []
     const records = (parsed as Partial<ConnectionHistoryStore>).records
     if (!Array.isArray(records)) return []
-    return records.filter(isRecord).slice(0, MAX_RECORDS)
+    return records
+      .filter(isRecord)
+      .map((record) => ({ ...record, note: record.note ?? '' }))
+      .slice(0, MAX_RECORDS)
   } catch {
     return []
   }
@@ -49,7 +54,7 @@ export function saveSshConnectionHistory(records: SshConnectionRecord[]) {
 
 export function upsertSshConnection(
   records: SshConnectionRecord[],
-  connection: Omit<SshConnectionRecord, 'id' | 'createdAt' | 'lastConnectedAt' | 'connectCount'>,
+  connection: Omit<SshConnectionRecord, 'id' | 'note' | 'createdAt' | 'lastConnectedAt' | 'connectCount'>,
 ): SshConnectionRecord[] {
   const key = sshConnectionKey(connection.host, connection.port, connection.username, connection.password)
   const now = new Date().toISOString()
@@ -58,6 +63,7 @@ export function upsertSshConnection(
     return [{
       ...connection,
       id: createId(),
+      note: '',
       createdAt: now,
       lastConnectedAt: now,
       connectCount: 1,
@@ -73,6 +79,11 @@ export function upsertSshConnection(
 
 export function deleteSshConnection(records: SshConnectionRecord[], id: string) {
   return records.filter((record) => record.id !== id)
+}
+
+export function updateSshConnectionNote(records: SshConnectionRecord[], id: string, note: string) {
+  const value = note.trim()
+  return records.map((record) => record.id === id ? { ...record, note: value } : record)
 }
 
 function createId() {
@@ -91,6 +102,7 @@ function isRecord(value: unknown): value is SshConnectionRecord {
     && typeof item.createdAt === 'string'
     && typeof item.lastConnectedAt === 'string'
     && typeof item.connectCount === 'number'
+    && (item.note === undefined || typeof item.note === 'string')
     && (item.proxy === undefined || isProxy(item.proxy))
 }
 

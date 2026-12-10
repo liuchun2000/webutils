@@ -9,6 +9,7 @@ import {
   deleteSshConnection,
   loadSshConnectionHistory,
   saveSshConnectionHistory,
+  updateSshConnectionNote,
   upsertSshConnection,
   type SshConnectionRecord,
 } from '../lib/sshConnectionHistory'
@@ -231,6 +232,7 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
           records={connectionHistory}
           disabled={connected}
           onSelect={selectConnection}
+          onUpdateNote={(id, note) => persistConnectionHistory(updateSshConnectionNote(connectionHistoryRef.current, id, note))}
           onDelete={(id) => persistConnectionHistory(deleteSshConnection(connectionHistoryRef.current, id))}
           onClear={() => persistConnectionHistory([])}
         />
