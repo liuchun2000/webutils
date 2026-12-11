@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 )
 
 type earlyEventDriver struct{}
@@ -60,6 +61,66 @@ func TestCloseEmitsEventBeforeRemovingOwner(t *testing.T) {
 	}
 	if owner := manager.OwnerOf(id); owner != "" {
 		t.Fatalf("owner after close = %q, want empty", owner)
+	}
+}
+
+// closeEmittingSession 允许测试在 Open 之外手动触发一次驱动 close 事件，
+// 用来模拟 SSH 被动断开（远端退出）等场景。
+type closeEmittingSession struct {
+	id       string
+	emit     EventHandler
+	closeErr error
+}
+
+func (s *closeEmittingSession) ID() string                                { return s.id }
+func (s *closeEmittingSession) Driver() string                            { return "early" }
+func (s *closeEmittingSession) Send(context.Context, json.RawMessage) error { return nil }
+func (s *closeEmittingSession) Close() error                              { return s.closeErr }
+func (s *closeEmittingSession) reportClose() {
+	s.emit(Event{SessionID: s.id, Driver: "early", Type: EventClose, Time: time.Now()})
+}
+
+// closeDriver 把创建的会话暴露给测试，便于手动上报被动断开。
+type closeDriver struct{ session *closeEmittingSession }
+
+func (d *closeDriver) Name() string { return "early" }
+func (d *closeDriver) Open(_ context.Context, id string, _ json.RawMessage, emit EventHandler) (Session, error) {
+	d.session = &closeEmittingSession{id: id, emit: emit}
+	return d.session, nil
+}
+
+func TestDriverCloseEventReapsSession(t *testing.T) {
+	registry := NewRegistry()
+	driver := &closeDriver{}
+	registry.Register(driver)
+	manager := NewManager(registry)
+
+	var closeEvents int
+	manager.SetEventHandler(func(e Event) {
+		if e.Type == EventClose {
+			closeEvents++
+		}
+	})
+
+	id, err := manager.Create(context.Background(), "owner", "early", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manager.OwnerOf(id) != "owner" {
+		t.Fatalf("owner before close = %q, want owner", manager.OwnerOf(id))
+	}
+
+	// 驱动上报被动断开：应推送一次 close 事件并回收会话/owner。
+	driver.session.reportClose()
+
+	if closeEvents != 1 {
+		t.Fatalf("close events = %d, want 1", closeEvents)
+	}
+	if owner := manager.OwnerOf(id); owner != "" {
+		t.Fatalf("owner after driver close = %q, want empty", owner)
+	}
+	if err := manager.Send(context.Background(), "owner", id, nil); err == nil {
+		t.Fatal("Send to reaped session should fail")
 	}
 }
 

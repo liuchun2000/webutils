@@ -98,6 +98,7 @@ type Session struct {
 	cfg               Config
 	done              chan struct{}
 	once              sync.Once
+	closeEmitOnce     sync.Once
 	writeMu           sync.Mutex
 	pendingHeartbeats atomic.Int64
 }
@@ -127,13 +128,8 @@ func (s *Session) readLoop() {
 	for {
 		kind, b, err := s.c.ReadMessage()
 		if err != nil {
-			select {
-			case <-s.done:
-				return
-			default:
-				s.emitEvent("error", "none", map[string]string{"message": err.Error()})
-				return
-			}
+			s.failConnection(err)
+			return
 		}
 		s.emitFrame("in", b, kind, isHeartbeatMessage(s.cfg, kind, b))
 		if s.cfg.Mode == "shell" {
@@ -197,7 +193,9 @@ func (s *Session) heartbeatLoop() {
 				if !s.cfg.ShowHeartbeat {
 					s.pendingHeartbeats.Add(-1)
 				}
-				s.emitEvent("error", "none", map[string]string{"message": err.Error()})
+				// 写失败说明连接已经不可用：与读端断开同样处理，否则只剩读端
+				// 静默卡死时（半开连接）前端永远等不到 close。
+				s.failConnection(err)
 				return
 			}
 			if s.cfg.ShowHeartbeat {
@@ -215,6 +213,29 @@ func (s *Session) consumePendingHeartbeat() bool {
 		}
 	}
 	return false
+}
+
+// failConnection 处理「连接已不可用」：主动 Close 时静默退出；被动断开
+// （服务端关闭、网络中断、心跳写失败）时上报一次 error 再上报 close，
+// 让前端连接按钮复位为可重连、Manager 回收会话。
+// 缺少 close 会让前端一直停在「断开」状态，必须手动点一次才能重新连接。
+func (s *Session) failConnection(err error) {
+	select {
+	case <-s.done:
+		return
+	default:
+	}
+	if err != nil {
+		s.emitEvent("error", "none", map[string]string{"message": err.Error()})
+	}
+	s.emitClose()
+}
+
+// emitClose 只上报一次 close：读循环与心跳循环可能同时判定连接失效。
+func (s *Session) emitClose() {
+	s.closeEmitOnce.Do(func() {
+		s.emit(session.Event{SessionID: s.id, Driver: "ws", Type: session.EventClose, Time: time.Now()})
+	})
 }
 
 func (s *Session) emitEvent(typ, dir string, data any) {

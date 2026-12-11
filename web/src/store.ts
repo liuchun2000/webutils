@@ -22,6 +22,21 @@ export interface WsFrameEntry {
   control: boolean
 }
 
+// 长连接被动断开的原因。驱动的 close 事件本身不带原因，这里汇总最近一次
+// error 文本，供控制台在按钮复位时告诉用户「为什么断了」（如 EOF、ws close）。
+export interface DisconnectNotice {
+  driver: string
+  reason: string
+  time: string
+}
+
+// 链路中断但会话仍存活的状态（MQTT 开启自动重连时）：按钮保持「已连接」，
+// 需要在状态条上提示「连接已中断，正在自动重连」，否则用户看不出中途断过。
+export interface LinkDownNotice {
+  driver: string
+  time: string
+}
+
 export interface MqttMessageEntry {
   id: number
   time: string
@@ -55,6 +70,8 @@ interface AppState {
   sending: boolean
   activeDriver: string
   activeSessionId: string | null
+  lastDisconnect: DisconnectNotice | null
+  linkDown: LinkDownNotice | null
   stream: { id: number; direction: string; text: string; time: string; heartbeat?: boolean }[]
   wsFrames: WsFrameEntry[]
   mqttMessages: MqttMessageEntry[]
@@ -109,6 +126,13 @@ type HttpRuntime = Pick<AppState, 'httpSessionId' | 'httpSessionProxyKey' | 'las
 const clearHttpRuntime = (): HttpRuntime => ({ httpSessionId: null, httpSessionProxyKey: null, lastResponse: null })
 // 探测会话（tcp/udp）关闭时保留 stream：其 close 事件不应清空刚收到的探测结果。
 let preservedCloseSessionId: string | null = null
+// 用户主动点「断开」的会话：close 事件先于 RPC 响应抵达，此时 activeSessionId 已
+// 被事件处理器清空，事后无法靠它判断「是不是用户自己断的」。打标记跳过断开说明，
+// 否则会把上一次被动断连残留的 error 文本套在这次主动断开上。
+let userClosedSessionId: string | null = null
+// 每个会话最近一次 error 文本：驱动上报的 close 不带原因，用它给状态条提供
+// 「为什么断开」的说明（如 EOF、websocket close）。
+const lastErrorText = new Map<string, string>()
 
 export const useApp = create<AppState>((set, get) => ({
   status: 'connecting',
@@ -121,6 +145,8 @@ export const useApp = create<AppState>((set, get) => ({
   sending: false,
   activeDriver: 'http',
   activeSessionId: null,
+  lastDisconnect: null,
+  linkDown: null,
   stream: [],
   wsFrames: [],
   mqttMessages: [],
@@ -129,12 +155,16 @@ export const useApp = create<AppState>((set, get) => ({
     rpc.connect()
 
     const stopStatusListener = rpc.onStatus((status) => {
-      if (status === 'closed') set({ status, ...clearSessionRuntime(), ...clearHttpRuntime() })
+      if (status === 'closed') set({ status, ...clearSessionRuntime(), ...clearHttpRuntime(), lastDisconnect: null, linkDown: null })
       else set({ status })
     })
 
     const stopEventListener = rpc.onEvent((e: SessionEvent) => {
       const { httpSessionId, activeSessionId } = get()
+      if (e.driver !== 'http' && e.type === 'error') {
+        const msg = (e.data as { message?: string })?.message
+        if (msg) lastErrorText.set(e.sessionId, msg)
+      }
       if (e.driver === 'http') {
         if (e.type === 'message') {
           set({ lastResponse: e.data as AppState['lastResponse'] })
@@ -152,17 +182,77 @@ export const useApp = create<AppState>((set, get) => ({
       }
       if (e.type === 'open' && e.driver !== 'http') {
         if (e.driver === get().activeDriver && !get().activeSessionId) {
-          set({ activeSessionId: e.sessionId })
+          set({ activeSessionId: e.sessionId, lastDisconnect: null, linkDown: null })
         }
         set((s) => ({ logs: pushLog(s.logs, { kind: 'info', text: `${e.driver.toUpperCase()} 连接已建立` }) }))
       }
       if (e.type === 'close') {
+        const userClosed = e.sessionId === userClosedSessionId
+        if (userClosed) userClosedSessionId = null
         set((s) => ({ logs: pushLog(s.logs, { kind: 'info', text: `${e.driver.toUpperCase()} 连接已关闭` }) }))
+        const reason = lastErrorText.get(e.sessionId) ?? ''
+        lastErrorText.delete(e.sessionId)
         if (e.sessionId === httpSessionId) set(clearHttpRuntime())
-        if (e.sessionId === get().activeSessionId && e.sessionId !== preservedCloseSessionId) set(clearSessionRuntime())
+        if (e.sessionId === get().activeSessionId && e.sessionId !== preservedCloseSessionId && !userClosed) {
+          // 保留一个断开说明：按钮已经复位，但用户需要知道会话为什么没了。
+          const time = new Date(e.time).toLocaleTimeString()
+          const notice = { driver: e.driver, reason, time }
+          if (e.driver === 'mqtt') {
+            // MQTT 的消息面板是排查断连的主要线索：断连时清空会让面板瞬间归零，
+            // 看起来像「什么都没发生」。保留历史消息并追加一条系统消息。
+            set((s) => ({
+              ...clearSessionRuntime(),
+              mqttMessages: [...s.mqttMessages, {
+                id: ++logId,
+                direction: 'none' as const,
+                payload: `连接已断开${reason ? `：${reason}` : ''}`,
+                time,
+              }].slice(-1000),
+              lastDisconnect: notice,
+              linkDown: null,
+            }))
+          } else {
+            set({ ...clearSessionRuntime(), lastDisconnect: notice })
+          }
+        }
+      }
+      // MQTT 错误（被动断线、自动重连中的连接失败）以系统消息落到消息面板：
+      // 开启自动重连时会话仍然存活，用户需要知道当前连接不可用。
+      if (e.sessionId === activeSessionId && e.driver === 'mqtt' && e.type === 'error') {
+        const message = (e.data as { message?: string })?.message ?? 'unknown error'
+        set((s) => ({ mqttMessages: [...s.mqttMessages, {
+          id: ++logId,
+          direction: 'none' as const,
+          payload: message,
+          time: new Date(e.time).toLocaleTimeString(),
+        }].slice(-1000) }))
       }
       if (e.sessionId === activeSessionId && e.driver === 'mqtt' && e.type === 'message') {
-        const d = (e.data ?? {}) as Omit<MqttMessageEntry, 'id' | 'time' | 'direction'>
+        const d = (e.data ?? {}) as Omit<MqttMessageEntry, 'id' | 'time' | 'direction'> & { linkState?: string }
+        // 链路状态事件：会话没断（自动重连中），只是底层连接掉了，不能当消息渲染。
+        if (d.linkState) {
+          const time = new Date(e.time).toLocaleTimeString()
+          const down = d.linkState === 'down'
+          // 断开时驱动已先上报 error（EOF / connection lost），消息面板里已有原因，
+          // 这里只更新状态条，避免两条「系统」消息说同一件事；恢复时才补一条。
+          if (down) {
+            set({ linkDown: { driver: 'mqtt', time } })
+          } else {
+            // 已重连成功，上一次的错误文本不再代表当前连接，避免后续真正断开时
+            // 把旧原因当成这次的原因。
+            lastErrorText.delete(e.sessionId)
+            set((s) => ({
+              linkDown: null,
+              mqttMessages: [...s.mqttMessages, {
+                id: ++logId,
+                direction: 'none' as const,
+                payload: '连接已恢复',
+                time,
+              }].slice(-1000),
+            }))
+          }
+          return
+        }
         set((s) => ({ mqttMessages: [...s.mqttMessages, {
           ...d,
           id: ++logId,
@@ -279,7 +369,7 @@ export const useApp = create<AppState>((set, get) => ({
     const sessionId = get().activeSessionId
     const httpSessionId = get().httpSessionId
     // 切换驱动：两个会话槽位都要关闭并清理，避免 HTTP 代理隧道在后端残留。
-    set({ activeDriver, ...clearSessionRuntime(), ...clearHttpRuntime() })
+    set({ activeDriver, ...clearSessionRuntime(), ...clearHttpRuntime(), lastDisconnect: null, linkDown: null })
     if (sessionId) void rpc.call('session.close', { sessionId }).catch((err) => {
       set((s) => ({ logs: pushLog(s.logs, { kind: 'error', text: `关闭会话失败: ${err instanceof Error ? err.message : String(err)}` }) }))
     })
@@ -287,7 +377,7 @@ export const useApp = create<AppState>((set, get) => ({
   },
   createSession: async (driver, config) => {
     const oldSessionId = get().activeSessionId
-    set(clearSessionRuntime())
+    set({ ...clearSessionRuntime(), lastDisconnect: null, linkDown: null })
     if (oldSessionId) {
       try { await rpc.call('session.close', { sessionId: oldSessionId }) }
       catch (err) { set((s) => ({ logs: pushLog(s.logs, { kind: 'error', text: `关闭旧会话失败: ${err instanceof Error ? err.message : String(err)}` }) })) }
@@ -298,8 +388,9 @@ export const useApp = create<AppState>((set, get) => ({
   },
   sendSession: async (sessionId, data) => { await rpc.call('session.send', { sessionId, data }) },
   closeSession: async (sessionId, preserveStream = false) => {
-    // close 事件在 RPC 响应前推送，先打标记让事件处理器跳过 stream 清理。
+    // close 事件在 RPC 响应前推送，先打标记让事件处理器跳过 stream 清理与断开说明。
     if (preserveStream) preservedCloseSessionId = sessionId
+    userClosedSessionId = sessionId
     try {
       await rpc.call('session.close', { sessionId })
     } catch (err) {
@@ -308,8 +399,15 @@ export const useApp = create<AppState>((set, get) => ({
       if (preserveStream) preservedCloseSessionId = null
     }
     // 主动断开：会话归属的运行时状态一并清理，避免下次连接看到上一次的数据。
+    // 主动断开不留下断开说明（用户自己点的，按钮就在手边）。
     // 探测（tcp/udp）保留 stream，只清会话引用。
-    if (get().activeSessionId === sessionId) set(preserveStream ? { activeSessionId: null } : clearSessionRuntime())
+    // close 事件可能已先把 activeSessionId 清空，故 null 也视为「仍是本会话」。
+    const active = get().activeSessionId
+    if (active === sessionId || active === null) {
+      set(preserveStream
+        ? { activeSessionId: null, lastDisconnect: null, linkDown: null }
+        : { ...clearSessionRuntime(), lastDisconnect: null, linkDown: null })
+    }
     if (get().httpSessionId === sessionId) set(clearHttpRuntime())
   },
   clearStream: () => set({ stream: [] }),

@@ -3,6 +3,7 @@ import { useApp, subscribeSshOutput } from '../store'
 import { useSavedValue } from '../lib/savedSettings'
 import { toProxyPayload } from '../lib/proxy'
 import { ProxyFields, useProxyState } from './ProxyFields'
+import ConnectionStatus from './ConnectionStatus'
 import SshCommandHistory from './SshCommandHistory'
 import SshConnectionHistory from './SshConnectionHistory'
 import {
@@ -244,6 +245,9 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
     <div className={protocol === 'ws' || protocol === 'ssh' ? 'flex min-h-0 flex-1 flex-col gap-3 lg:flex-row' : 'flex min-h-0 flex-1 flex-col'}>
     <div className={`flex min-h-0 flex-1 flex-col overflow-hidden border border-zinc-200 bg-white ${protocol === 'ws' || protocol === 'ssh' ? 'lg:min-w-0 lg:flex-[2]' : ''}`}>
       <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs text-zinc-500"><span>{protocol === 'tcp' || protocol === 'udp' ? '探测结果' : connected ? '交互会话' : '会话输出'}</span><button onClick={clearStream} className="hover:text-zinc-800">清空</button></div>
+      {/* 状态条贴在输出区顶部：被动断开时参数区会自动展开、内容变高，
+          放底部会被推出首屏，用户就看不到断开原因了。 */}
+      {(protocol === 'ssh' || protocol === 'ws') && <ConnectionStatus driver={protocol} />}
       {(protocol === 'ssh' || (protocol === 'ws' && wsMode === 'shell')) ? <Suspense fallback={<div className="min-h-0 flex-1 bg-zinc-950" />}><SshTerminal
         key={activeSessionId ?? 'terminal-idle'}
         ref={protocol === 'ssh' ? terminalRef : undefined}
@@ -259,7 +263,7 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
         onCommand={protocol === 'ssh' ? recordCommand : undefined}
         onResize={(cols, rows) => activeSessionId && protocol === 'ssh' ? sendSession(activeSessionId, { type: 'resize', cols, rows }) : Promise.resolve()}
         onError={(e) => setError(e instanceof Error ? e.message : String(e))}
-      /></Suspense> : <div className="min-h-0 flex-1 overflow-auto bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100">
+      /></Suspense> : <div className="min-h-[160px] flex-1 overflow-auto bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100">
         {stream.map(item => <div key={item.id} className="whitespace-pre-wrap break-all"><span className="text-zinc-500">[{item.time}]</span>{' '}<span className={item.heartbeat ? 'text-amber-400' : item.direction === 'out' ? 'text-sky-300' : 'text-zinc-100'}>{item.text}</span></div>)}
         {stream.length === 0 && <span className="text-zinc-500">等待连接或探测</span>}<div ref={endRef} />
       </div>}

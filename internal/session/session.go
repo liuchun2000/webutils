@@ -93,6 +93,12 @@ func (m *Manager) Create(ctx context.Context, ownerConnID, driverName string, cf
 			return
 		}
 		m.emit(e)
+		// 驱动上报 close 表示连接已被动断开（如 SSH 远端退出）：会话实际上已终结，
+		// 回收映射并释放资源，否则会话表与 owner 表里会残留僵尸条目。
+		// 必须在 m.emit 之后回收，保证 close 事件还能路由回创建它的连接。
+		if e.Type == EventClose {
+			m.reapSession(id)
+		}
 	}
 	s, err := d.Open(ctx, id, cfg, emit)
 	if err != nil {
@@ -107,11 +113,35 @@ func (m *Manager) Create(ctx context.Context, ownerConnID, driverName string, cf
 	m.emit(Event{SessionID: id, Driver: driverName, Type: EventOpen, Time: time.Now()})
 	for _, e := range pending {
 		m.emit(e)
+		// 早到事件里若含 close（驱动极快断开），同样要回收，避免残留。
+		if e.Type == EventClose {
+			m.reapSession(id)
+		}
 	}
 	pending = nil
 	ready = true
 	eventMu.Unlock()
 	return id, nil
+}
+
+// reapSession 回收一个已由驱动判定为断开的会话：关闭驱动资源并从
+// sessions/owners 中移除。它是「驱动侧被动断开」相对于 Manager.Close
+// （调用方主动断开）的对应清理路径。用 once 语义保证幂等：主动 Close
+// 与被动 close 竞态时，谁先到谁清理，另一个看到会话不存在即可。
+func (m *Manager) reapSession(id string) {
+	m.mu.Lock()
+	s, ok := m.sessions[id]
+	if ok {
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+	if !ok {
+		return
+	}
+	_ = s.Close() // 驱动资源释放；如 SSH 的 ch/client.Close
+	m.mu.Lock()
+	delete(m.owners, id)
+	m.mu.Unlock()
 }
 
 // Send 向指定会话提交数据。

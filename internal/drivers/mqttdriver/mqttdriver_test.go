@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,6 +80,81 @@ func TestOpenRejectsKeepAliveOverflow(t *testing.T) {
 	if _, err := d.Open(context.Background(), "mqtt-test", []byte(cfg), func(session.Event) {}); err == nil ||
 		!strings.Contains(err.Error(), "keepAlive must not exceed") {
 		t.Fatalf("v5 keepAlive overflow not rejected: %v", err)
+	}
+}
+
+func TestAutoReconnectDefaults(t *testing.T) {
+	yes, no := true, false
+	cases := []struct {
+		version string
+		set     *bool
+		want    bool
+	}{
+		{"3.1", nil, false},   // 历史行为：断线即终结会话
+		{"3.1.1", nil, false}, // 同上
+		{"5.0", nil, true},    // autopaho 本身就会持续重连
+		{"3.1.1", &yes, true},
+		{"5.0", &no, false},
+	}
+	for _, tc := range cases {
+		cfg := Config{Version: tc.version, AutoReconnect: tc.set}
+		if got := cfg.autoReconnect(); got != tc.want {
+			t.Errorf("version=%s set=%v: autoReconnect()=%v, want %v", tc.version, tc.set, got, tc.want)
+		}
+	}
+}
+
+func TestEmitLinkStateOnlyOnChange(t *testing.T) {
+	// 自动重连期间库会反复回调断连/重连，链路事件只在状态翻转时上报，
+	// 否则界面会被「连接已中断 / 已恢复」刷屏。
+	var states []string
+	s := &Session{id: "mqtt-test", emit: func(e session.Event) {
+		var d map[string]string
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			t.Fatalf("unmarshal link state: %v", err)
+		}
+		if st, ok := d["linkState"]; ok {
+			states = append(states, st)
+		}
+	}}
+	s.emitLinkState(true)
+	s.emitLinkState(true) // 重复的 down 不应重复上报
+	s.emitLinkState(false)
+	s.emitLinkState(false)
+	if want := []string{"down", "up"}; !reflect.DeepEqual(states, want) {
+		t.Fatalf("link states = %v, want %v", states, want)
+	}
+}
+
+func TestEmitCloseOnlyOnce(t *testing.T) {
+	// legacy 被动断连时 ConnectionLostHandler 可能被库多次回调，close 只应上报一次。
+	var closes int
+	s := &Session{id: "mqtt-test", emit: func(e session.Event) {
+		if e.Type == session.EventClose {
+			closes++
+		}
+	}}
+	s.emitClose()
+	s.emitClose()
+	if closes != 1 {
+		t.Fatalf("close emitted %d times, want 1", closes)
+	}
+}
+
+func TestEmitCloseHasDriverAndSessionID(t *testing.T) {
+	events := make(chan session.Event, 1)
+	s := &Session{id: "mqtt-test", emit: func(e session.Event) { events <- e }}
+	s.emitClose()
+	select {
+	case e := <-events:
+		if e.Type != session.EventClose {
+			t.Fatalf("event type = %q, want close", e.Type)
+		}
+		if e.Driver != "mqtt" || e.SessionID != "mqtt-test" {
+			t.Fatalf("event = %+v, want driver=mqtt sessionId=mqtt-test", e)
+		}
+	default:
+		t.Fatal("no close event emitted")
 	}
 }
 

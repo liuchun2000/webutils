@@ -128,14 +128,15 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 }
 
 type Session struct {
-	id      string
-	client  *ssh.Client
-	ch      *ssh.Session
-	stdin   io.WriteCloser
-	emit    session.EventHandler
-	done    chan struct{}
-	once    sync.Once
-	writeMu sync.Mutex
+	id        string
+	client    *ssh.Client
+	ch        *ssh.Session
+	stdin     io.WriteCloser
+	emit      session.EventHandler
+	done      chan struct{}
+	once      sync.Once // Close 幂等
+	closeOnce sync.Once // 被动断开的 close 事件只上报一次
+	writeMu   sync.Mutex
 }
 
 func (s *Session) ID() string     { return s.id }
@@ -176,17 +177,30 @@ func (s *Session) readPipe(r io.Reader) {
 			}
 		}
 		if err != nil {
-			if err != io.EOF {
-				select {
-				case <-s.done:
-					return
-				default:
+			select {
+			case <-s.done:
+				// 主动 Close()：Manager.Close 会发出 close 事件，这里不再重复上报，
+				// 否则前端会收到两次 close。
+				return
+			default:
+				if err != io.EOF {
 					s.emitError(err.Error())
 				}
+				// 被动断开（EOF 或读错误）：上报 close，让前端把连接按钮复位、
+				// 让 Manager 回收会话。用 once 保证 stdout/stderr 两路只上报一次。
+				s.emitClose()
 			}
 			return
 		}
 	}
+}
+
+// emitClose 上报一次被动断开事件。主动 Close 时 done 已关闭，不会走到这里；
+// 即便两路 readPipe 同时检测到断开，once 也只放行一次。
+func (s *Session) emitClose() {
+	s.closeOnce.Do(func() {
+		s.emit(session.Event{SessionID: s.id, Driver: "ssh", Type: session.EventClose, Time: time.Now()})
+	})
 }
 func (s *Session) emitError(msg string) {
 	b, _ := json.Marshal(map[string]string{"message": msg})

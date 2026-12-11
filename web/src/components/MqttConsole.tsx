@@ -3,6 +3,7 @@ import { useApp } from '../store'
 import { useSavedValue } from '../lib/savedSettings'
 import { toProxyPayload } from '../lib/proxy'
 import { ProxyFields, useProxyState } from './ProxyFields'
+import ConnectionStatus from './ConnectionStatus'
 
 const inputClass = 'h-9 rounded border border-zinc-300 bg-white px-2 text-sm outline-none focus:border-teal-700'
 const primaryClass = 'h-9 rounded bg-teal-800 px-3 text-sm font-medium text-white hover:bg-teal-900 disabled:opacity-50'
@@ -21,6 +22,9 @@ export default function MqttConsole() {
   const [username, setUsername] = useSavedValue('mqtt.username', '')
   const [password, setPassword] = useSavedValue('mqtt.password', '')
   const [skipTlsVerify, setSkipTlsVerify] = useSavedValue('mqtt.skipTlsVerify', false)
+  const [autoReconnect, setAutoReconnect] = useSavedValue('mqtt.autoReconnect', false)
+  // 5.0 的 autopaho 默认持续重连，偏好单独保存，缺省为开启。
+  const [autoReconnectV5, setAutoReconnectV5] = useSavedValue('mqtt.autoReconnectV5', true)
   const [willEnabled, setWillEnabled] = useSavedValue('mqtt.willEnabled', false)
   const [willTopic, setWillTopic] = useSavedValue('mqtt.willTopic', '')
   const [willPayload, setWillPayload] = useSavedValue('mqtt.willPayload', '')
@@ -37,6 +41,8 @@ export default function MqttConsole() {
   const [error, setError] = useState('')
   const [paramsOpen, setParamsOpen] = useState(true)
   const connected = Boolean(activeSessionId)
+  const autoReconnectOn = version === '5.0' ? autoReconnectV5 : autoReconnect
+  const setAutoReconnectOn = (value: boolean) => (version === '5.0' ? setAutoReconnectV5 : setAutoReconnect)(value)
 
   const send = async (action: string, extra: Record<string, unknown> = {}) => {
     if (!activeSessionId) return
@@ -45,7 +51,7 @@ export default function MqttConsole() {
   }
   const connect = async () => {
     setError('')
-    try { await createSession('mqtt', { url, version, clientId, username, password, skipTlsVerify, willEnabled, willTopic, willPayload, willQos: Number(willQos), willRetain, proxy: toProxyPayload(proxyState) }); setParamsOpen(false) }
+    try { await createSession('mqtt', { url, version, clientId, username, password, skipTlsVerify, autoReconnect: autoReconnectOn, willEnabled, willTopic, willPayload, willQos: Number(willQos), willRetain, proxy: toProxyPayload(proxyState) }); setParamsOpen(false) }
     catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   const disconnect = async () => {
@@ -68,7 +74,7 @@ export default function MqttConsole() {
     await send('publish', { topic: publishTopic.trim(), payload, publishQos: Number(publishQos), retain: publishRetain });
   }
 
-  return <div className="flex min-h-0 flex-1 flex-col gap-3">
+  return <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
     <section className="border border-zinc-200 bg-white p-3">
       <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-medium text-zinc-700">MQTT 客户端</h2><span className={`text-xs ${connected ? 'text-emerald-700' : 'text-zinc-400'}`}>{connected ? '已连接' : '未连接'}</span></div>
       <div className="flex flex-wrap items-start gap-2">
@@ -77,6 +83,7 @@ export default function MqttConsole() {
           <div className="mt-2 flex flex-wrap items-end gap-2">
         <Field label="Broker 地址"><input disabled={connected} value={url} onChange={e => setUrl(e.target.value)} placeholder="mqtt:// 或 mqtts://" className={`${inputClass} w-72`} /></Field>
         <Field label="协议版本"><select disabled={connected} value={version} onChange={e => setVersion(e.target.value)} className={inputClass}><option value="3.1">3.1</option><option value="3.1.1">3.1.1</option><option value="5.0">5.0</option></select></Field>
+        <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600" title="关闭：断线即结束会话，按钮复位为可重连；开启：客户端持续自动重连，会话保持（5.0 默认开启）"><input disabled={connected} type="checkbox" checked={autoReconnectOn} onChange={e => setAutoReconnectOn(e.target.checked)} />自动重连</label>
         <Field label="Client ID"><input disabled={connected} value={clientId} onChange={e => setClientId(e.target.value)} className={`${inputClass} w-40`} /></Field>
         <Field label="用户名"><input disabled={connected} value={username} onChange={e => setUsername(e.target.value)} className={`${inputClass} w-32`} /></Field>
         <Field label="密码"><input disabled={connected} type="password" value={password} onChange={e => setPassword(e.target.value)} className={`${inputClass} w-32`} /></Field>
@@ -108,11 +115,14 @@ export default function MqttConsole() {
 
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden border border-zinc-200 bg-white">
         <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs text-zinc-600"><span>消息 ({messages.length})</span><button onClick={clearMessages} className="hover:text-zinc-900">清空</button></div>
-        <div className="min-h-0 flex-1 overflow-auto bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100">
+        {/* 状态条贴在消息区顶部：被动断开时参数区会自动展开、内容变高，
+            放底部会被推出首屏，用户就看不到断开原因了。 */}
+        <ConnectionStatus driver="mqtt" />
+        <div className="min-h-[160px] flex-1 overflow-auto bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100">
           {messages.map(item => <div key={item.id} className="mb-3 border-b border-zinc-800 pb-2 last:border-0"><div className="mb-1 flex flex-wrap gap-2 text-[11px] text-zinc-400"><span className={item.direction === 'out' ? 'text-sky-300' : 'text-emerald-300'}>{item.direction === 'out' ? '发送' : item.direction === 'in' ? '接收' : '系统'}</span><span>{item.time}</span>{item.topic && <span className="text-amber-300">{item.topic}</span>}{item.qos !== undefined && <span>QoS {item.qos}</span>}{item.retain && <span>Retain</span>}</div><pre className="whitespace-pre-wrap break-all">{item.payload ?? (item.connected ? `连接成功（MQTT ${item.version}）` : item.action ?? '')}</pre></div>)}
           {messages.length === 0 && <span className="text-zinc-500">连接后等待消息</span>}
         </div>
-        <div className="border-t border-zinc-200 p-2"><div className="mb-2 flex gap-2"><input disabled={!connected} value={publishTopic} onChange={e => setPublishTopic(e.target.value)} placeholder="主题" className={`${inputClass} min-w-0 flex-1`} /><select disabled={!connected} value={publishQos} onChange={e => setPublishQos(e.target.value)} className={inputClass}><option value="0">发布 QoS 0</option><option value="1">发布 QoS 1</option><option value="2">发布 QoS 2</option></select><label className="flex h-9 items-center gap-1 text-xs text-zinc-600"><input disabled={!connected} type="checkbox" checked={publishRetain} onChange={e => setPublishRetain(e.target.checked)} />发布 Retain</label></div><div className="flex gap-2"><textarea disabled={!connected} value={payload} onChange={e => setPayload(e.target.value)} placeholder="消息内容" className="min-h-16 min-w-0 flex-1 resize-y rounded border border-zinc-300 p-2 font-mono text-sm" /><button disabled={!connected || !publishTopic.trim()} onClick={publish} className={`${primaryClass} self-end`}>发布</button></div></div>
+        <div className="border-t border-zinc-200 p-2"><div className="mb-2 flex gap-2"><input disabled={!connected} value={publishTopic} onChange={e => setPublishTopic(e.target.value)} placeholder="主题" className={`${inputClass} min-w-0 flex-1`} /><select disabled={!connected} value={publishQos} onChange={e => setPublishQos(e.target.value)} className={inputClass}><option value="0">发布 QoS 0</option><option value="1">发布 QoS 1</option><option value="2">发布 QoS 2</option></select><label className="flex h-9 items-center gap-1 text-xs text-zinc-600"><input disabled={!connected} type="checkbox" checked={publishRetain} onChange={e => setPublishRetain(e.target.checked)} />发布 Retain</label></div>        <div className="flex gap-2"><textarea disabled={!connected} value={payload} onChange={e => setPayload(e.target.value)} placeholder="消息内容" className="min-h-16 min-w-0 flex-1 resize-y rounded border border-zinc-300 p-2 font-mono text-sm" /><button disabled={!connected || !publishTopic.trim()} onClick={publish} className={`${primaryClass} self-end`}>发布</button></div></div>
       </section>
     </div>
   </div>

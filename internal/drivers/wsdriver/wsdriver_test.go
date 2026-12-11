@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -151,6 +152,85 @@ func TestShellSuppressesControlFramesButKeepsTerminalOutput(t *testing.T) {
 	terminalOutput := "\x1b]0;root@host: ~\aroot@host:~# "
 	if suppressShellControlMessage(cfg, websocket.TextMessage, []byte(terminalOutput)) {
 		t.Fatal("terminal output was suppressed")
+	}
+}
+
+// 对端断开（远端关闭、网络中断）时必须上报 error + close：
+// 前端连接按钮只跟随 close 事件复位，缺了它按钮会一直停在「断开」，
+// 必须手动点一次才能重新连接。
+func TestPassiveDisconnectEmitsClose(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = c.Close() // 模拟对端被动断开
+	}))
+	defer server.Close()
+
+	events := make(chan session.Event, 8)
+	config, _ := json.Marshal(Config{URL: "ws" + strings.TrimPrefix(server.URL, "http")})
+	s, err := New().Open(context.Background(), "ws-test", config, func(e session.Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var types []string
+	timeout := time.After(2 * time.Second)
+	for len(types) < 2 {
+		select {
+		case e := <-events:
+			types = append(types, e.Type)
+		case <-timeout:
+			t.Fatalf("passive disconnect not reported, events = %v", types)
+		}
+	}
+	if want := []string{"error", "close"}; !reflect.DeepEqual(types, want) {
+		t.Fatalf("events = %v, want %v", types, want)
+	}
+}
+
+// 主动 Close 不能被当成被动断开上报，否则前端会收到重复的「连接已关闭」。
+func TestActiveCloseDoesNotReportPassiveClose(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	var mu sync.Mutex
+	var types []string
+	config, _ := json.Marshal(Config{URL: "ws" + strings.TrimPrefix(server.URL, "http")})
+	s, err := New().Open(context.Background(), "ws-test", config, func(e session.Event) {
+		mu.Lock()
+		types = append(types, e.Type)
+		mu.Unlock()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// 读循环会因 done 关闭而静默退出；给它一点时间完成。
+	time.Sleep(200 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, typ := range types {
+		if typ == "close" {
+			t.Fatalf("active close reported as passive disconnect: %v", types)
+		}
 	}
 }
 

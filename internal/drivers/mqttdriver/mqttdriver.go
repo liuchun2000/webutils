@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	paho5 "github.com/eclipse/paho.golang/autopaho"
@@ -38,14 +39,21 @@ func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "mqtt" }
 
 type Config struct {
-	URL           string          `json:"url"`
-	Version       string          `json:"version"`
-	ClientID      string          `json:"clientId"`
-	Username      string          `json:"username"`
-	Password      string          `json:"password"`
-	CleanStart    bool            `json:"cleanStart"`
-	KeepAlive     int             `json:"keepAlive"`
-	SkipTLSVerify bool            `json:"skipTlsVerify"`
+	URL           string `json:"url"`
+	Version       string `json:"version"`
+	ClientID      string `json:"clientId"`
+	Username      string `json:"username"`
+	Password      string `json:"password"`
+	CleanStart    bool   `json:"cleanStart"`
+	KeepAlive     int    `json:"keepAlive"`
+	SkipTLSVerify bool   `json:"skipTlsVerify"`
+	// AutoReconnect 是否在断线后由客户端持续自动重连。true 时会话保持、前端
+	// 按钮不复位；false 时断线即终结，驱动上报 close 让按钮复位、Manager 回收会话。
+	// 用指针区分「未配置」：缺省值 3.1/3.1.1 为 false（沿用历史行为），5.0 为 true
+	// （autopaho 本身就会持续重连）。注意 autopaho 没有关闭重连的开关，5.0 的
+	// false 是用 close 语义等效实现的：上报 close 后会话被回收、Close 取消连接
+	// ctx，后台重连随之停止。
+	AutoReconnect *bool           `json:"autoReconnect"`
 	WillEnabled   bool            `json:"willEnabled"`
 	WillTopic     string          `json:"willTopic"`
 	WillPayload   string          `json:"willPayload"`
@@ -98,13 +106,23 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 }
 
 type Session struct {
-	id        string
-	version   string
-	emit      session.EventHandler
-	legacy    paho.Client
-	v5        *paho5.ConnectionManager
-	v5Cancel  context.CancelFunc
-	closeOnce sync.Once
+	id       string
+	version  string
+	emit     session.EventHandler
+	legacy   paho.Client
+	v5       *paho5.ConnectionManager
+	v5Cancel context.CancelFunc
+	// legacyDialCancel 仅 AutoReconnect=true 时非空：此时拨号 ctx 由独立生命周期
+	// 承载，Close 时取消以中止可能仍在进行的后台重连。
+	legacyDialCancel context.CancelFunc
+	closeOnce        sync.Once // Close 幂等
+	// linkDown 记录「会话仍存活但底层连接已断、库正在后台重连」这一中间状态，
+	// 用于去重：只在状态翻转时上报一次链路事件，避免重连期间刷屏。
+	linkDown atomic.Bool
+	// closeEmitOnce 保证被动断开的 close 事件只上报一次。只有「关闭自动重连」
+	// 的会话才会上报 close（legacy 通过 ConnectionLostHandler，v5 通过 onDisconnect）；
+	// 开启自动重连时库会自行恢复连接，视为「连接未终结」，不上报 close。
+	closeEmitOnce sync.Once
 }
 
 func (s *Session) ID() string     { return s.id }
@@ -181,16 +199,30 @@ func (s *Session) Close() error {
 			if s.v5Cancel != nil {
 				s.v5Cancel()
 			}
-		} else if s.legacy != nil && s.legacy.IsConnected() {
+		} else if s.legacy != nil {
+			// 即使当前未连通也要调用：AutoReconnect=true 时它会中止后台重连循环。
 			s.legacy.Disconnect(250)
+		}
+		if s.legacyDialCancel != nil {
+			s.legacyDialCancel()
 		}
 	})
 	return err
 }
 
+// autoReconnect 返回生效值。未显式配置时：3.1/3.1.1 关闭（历史行为：断线即终结
+// 会话），5.0 开启（autopaho 的固有行为）。
+func (c Config) autoReconnect() bool {
+	if c.AutoReconnect != nil {
+		return *c.AutoReconnect
+	}
+	return c.Version == "5.0"
+}
+
 func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHandler) (session.Session, error) {
+	autoReconnect := cfg.autoReconnect()
 	o := paho.NewClientOptions().AddBroker(cfg.URL).SetClientID(cfg.ClientID).SetUsername(cfg.Username).SetPassword(cfg.Password)
-	o.SetCleanSession(cfg.CleanStart).SetKeepAlive(time.Duration(cfg.KeepAlive) * time.Second).SetAutoReconnect(false)
+	o.SetCleanSession(cfg.CleanStart).SetKeepAlive(time.Duration(cfg.KeepAlive) * time.Second).SetAutoReconnect(autoReconnect)
 	o.SetProtocolVersion(map[string]uint{"3.1": 3, "3.1.1": 4}[cfg.Version])
 	// 默认 30s 的 CONNACK 等待会让失败的后台连接 goroutine 多存活 20s；
 	// 与整体 connectTimeout 对齐，保证 Open 返回后 goroutine 很快退出。
@@ -201,6 +233,16 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 	if u, _ := parseBrokerURL(cfg.URL); u.Scheme == "mqtts" {
 		o.SetTLSConfig(&tls.Config{InsecureSkipVerify: cfg.SkipTLSVerify, ServerName: u.Hostname()}) // #nosec G402 -- 用户显式选择跳过证书校验
 	}
+	s := &Session{id: id, version: cfg.Version, emit: emit}
+	// 拨号 ctx 的基准。AutoReconnect=false 时连接生命周期止于本次 Open，直接用
+	// RPC ctx 即可：网关在 Open 返回后 cancel 它，仍在拨号的 goroutine 会立即中止。
+	// AutoReconnect=true 时连接要活到 Session.Close，期间库会在后台反复重连，而
+	// 那时 RPC ctx 早已被 cancel —— 必须换成独立生命周期的 ctx，否则每次重连都会
+	// 立刻失败（表现为「开了自动重连却永远连不回来」）。
+	dialBaseCtx := ctx
+	if autoReconnect {
+		dialBaseCtx, s.legacyDialCancel = context.WithCancel(context.Background())
+	}
 	if cfg.Proxy.Enabled() {
 		// 自定义拨号完全替换库内建连（含库内的 env 代理逻辑）。钩子收到的是原始
 		// broker URL，scheme 仍是 mqtts —— 转换在库内 openConnection 里，已被我们绕过。
@@ -209,10 +251,9 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 		o.SetCustomOpenConnectionFn(func(uri *url.URL, opt paho.ClientOptions) (net.Conn, error) {
 			// 不能用 context.Background()：x/net 的 socks 实现在 ctx == Background
 			// 时不启动 ctx.Done 监听，静默 SOCKS5 代理会让这个后台连接 goroutine
-			// 永久挂起、连接不释放。改用 Open 的 RPC ctx 派生限时 dialCtx：
-			// 拨号有 connectTimeout 上限，Open 返回后网关 cancel 该 ctx 还能
-			// 立即中止仍在拨号的 goroutine。
-			dialCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+			// 永久挂起、连接不释放。dialBaseCtx 是限时/可取消的：首次连接受 RPC
+			// ctx 约束，自动重连时受独立的生命周期 ctx 约束，Close 可立即中止。
+			dialCtx, cancel := context.WithTimeout(dialBaseCtx, connectTimeout)
 			defer cancel()
 			conn, err := proxyCfg.DialContext(dialCtx, "tcp", uri.Host)
 			if err != nil {
@@ -229,21 +270,44 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 			return conn, nil // legacy 是单写者模型，无需 ThreadSafeConn 包装
 		})
 	}
-	s := &Session{id: id, version: cfg.Version, emit: emit}
 	o.SetDefaultPublishHandler(func(_ paho.Client, m paho.Message) {
 		s.emitJSON(session.EventMessage, "in", map[string]any{"topic": m.Topic(), "payload": string(m.Payload()), "qos": m.Qos(), "retain": m.Retained()})
 	})
+	// 连接丢失回调（只会在被动断开时触发：主动 Disconnect 走 Disconnecting 状态，
+	// 库内部会直接跳过该回调）。
+	//   - AutoReconnect=false：连接即终结、无法自行恢复，上报 close 让前端复位按钮、
+	//     Manager 回收会话。
+	//   - AutoReconnect=true：库会持续重连（与 v5 autopaho 一致），不上报 close，
+	//     避免把「重连中」误判为「已断开」；改为上报链路状态，让界面能提示
+	//     「连接已中断，正在自动重连」。
 	o.SetConnectionLostHandler(func(_ paho.Client, err error) {
 		if err != nil {
 			s.emitError(err)
 		}
+		if autoReconnect {
+			// 库会自行重连：会话与按钮保持，只把「链路已断」告知界面。
+			s.emitLinkState(true)
+			return
+		}
+		s.emitClose()
+	})
+	// 每次（重）连成功都会触发，包括首次连接。首次时链路状态本来就是 up，
+	// emitLinkState 会因状态未翻转而跳过；重连成功时它负责把状态复位。
+	o.SetOnConnectHandler(func(paho.Client) {
+		s.emitLinkState(false)
 	})
 	client := paho.NewClient(o)
 	token := client.Connect()
 	if !token.WaitTimeout(connectTimeout) {
+		if s.legacyDialCancel != nil {
+			s.legacyDialCancel()
+		}
 		return nil, fmt.Errorf("MQTT 连接超时")
 	}
 	if err := token.Error(); err != nil {
+		if s.legacyDialCancel != nil {
+			s.legacyDialCancel()
+		}
 		return nil, err
 	}
 	s.legacy = client
@@ -254,21 +318,52 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandler) (session.Session, error) {
 	u, _ := parseBrokerURL(cfg.URL)
 	useTLS := u.Scheme == "mqtts"
+	autoReconnect := cfg.autoReconnect()
 	var s *Session
+	// autopaho 的 ConnectionManager 在连接丢失后必定重连，库本身没有「关闭自动
+	// 重连」的开关。AutoReconnect=true（5.0 缺省）时只提示 error，不上报 close，
+	// 按钮保持已连接、重连成功后自动恢复；false 时用 close 语义等效实现：上报
+	// close 后 Manager 回收会话并调用 Close，取消连接 ctx 即彻底停止后台重连。
+	onDisconnect := func(err error) {
+		if s == nil {
+			return
+		}
+		if err != nil {
+			s.emitError(err)
+		}
+		if autoReconnect {
+			// autopaho 必定重连：会话与按钮保持，只把「链路已断」告知界面。
+			s.emitLinkState(true)
+			return
+		}
+		s.emitClose()
+	}
 	cc := paho5msg.ClientConfig{ClientID: cfg.ClientID, OnPublishReceived: []func(paho5msg.PublishReceived) (bool, error){func(pr paho5msg.PublishReceived) (bool, error) {
 		if s != nil {
 			s.emitJSON(session.EventMessage, "in", map[string]any{"topic": pr.Packet.Topic, "payload": string(pr.Packet.Payload), "qos": pr.Packet.QoS, "retain": pr.Packet.Retain})
 		}
 		return true, nil
-	}}, OnClientError: func(err error) {
-		if s != nil {
-			s.emitError(err)
-		}
-	}}
+	}}, OnClientError: onDisconnect,
+		// 服务端主动 DISCONNECT 时 autopaho 不会回调 OnClientError，只走这里，
+		// 必须一并处理，否则「关闭自动重连」会漏掉这类断连。
+		OnServerDisconnect: func(d *paho5msg.Disconnect) {
+			reason := byte(0)
+			if d != nil {
+				reason = d.ReasonCode
+			}
+			onDisconnect(fmt.Errorf("server requested disconnect (reason: %d)", reason))
+		}}
 	if useTLS {
 		u.Scheme = "tls"
 	}
 	ac := paho5.ClientConfig{ServerUrls: []*url.URL{u}, KeepAlive: uint16(cfg.KeepAlive), CleanStartOnInitialConnection: cfg.CleanStart, ClientConfig: cc}
+	// 重连成功（含首次连接）时复位链路状态。首次连接时 s 可能尚未赋值或状态本就
+	// 是 up，emitLinkState 都会安全跳过。
+	ac.OnConnectionUp = func(*paho5.ConnectionManager, *paho5msg.Connack) {
+		if s != nil {
+			s.emitLinkState(false)
+		}
+	}
 	ac.SetUsernamePassword(cfg.Username, []byte(cfg.Password))
 	if cfg.WillEnabled {
 		ac.SetWillMessage(cfg.WillTopic, []byte(cfg.WillPayload), cfg.WillQoS, cfg.WillRetain)
@@ -353,6 +448,29 @@ func (s *Session) emitJSON(typ, direction string, v any) {
 }
 func (s *Session) emitError(err error) {
 	s.emitJSON(session.EventError, "none", map[string]string{"message": err.Error()})
+}
+
+// emitClose 上报一次被动断开的 close 事件（仅当关闭了自动重连）。
+// 主动 Close() 走 Disconnect 路径，库不会回调断连处理，故不会重复；
+// once 保证即便回调被多次调用（如 v5 的 error + serverDisconnect）也只上报一次。
+func (s *Session) emitClose() {
+	s.closeEmitOnce.Do(func() {
+		s.emit(session.Event{SessionID: s.id, Driver: "mqtt", Type: session.EventClose, Time: time.Now()})
+	})
+}
+
+// emitLinkState 上报「底层连接断开 / 已恢复」的链路状态（不带 close 语义）。
+// 开启自动重连时会话一直存活、按钮保持「已连接」，用户无法从界面上看出中途断过；
+// 该事件让状态条能提示「连接已中断，正在自动重连」。仅在状态真正翻转时发送。
+func (s *Session) emitLinkState(down bool) {
+	if s.linkDown.Swap(down) == down {
+		return
+	}
+	state := "up"
+	if down {
+		state = "down"
+	}
+	s.emitJSON(session.EventMessage, "none", map[string]any{"linkState": state})
 }
 
 func qosValue(preferred, legacy *byte) byte {

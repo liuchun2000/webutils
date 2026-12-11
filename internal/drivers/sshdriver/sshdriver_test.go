@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"reflect"
 	"testing"
 	"testing/iotest"
 
@@ -61,6 +63,9 @@ func TestReadPipeStitchesSplitUTF8(t *testing.T) {
 	close(events)
 	var text string
 	for e := range events {
+		if e.Type != session.EventMessage {
+			continue // 被动断开的 close 事件 Data 为空
+		}
 		var d map[string]string
 		if err := json.Unmarshal(e.Data, &d); err != nil {
 			t.Fatal(err)
@@ -70,4 +75,62 @@ func TestReadPipeStitchesSplitUTF8(t *testing.T) {
 	if text != "a中" {
 		t.Fatalf("stitched output = %q, want %q", text, "a中")
 	}
+}
+
+func TestReadPipeEmitsCloseOnEOF(t *testing.T) {
+	// 远端关闭（EOF）属于被动断开，必须上报 close，前端才能复位连接按钮。
+	events := make(chan session.Event, 8)
+	s := &Session{id: "ssh-test", emit: func(e session.Event) { events <- e }, done: make(chan struct{})}
+	s.readPipe(bytes.NewReader(nil)) // 立即 EOF
+	close(events)
+	if !hasEventType(events, session.EventClose) {
+		t.Fatal("readPipe on EOF did not emit close event")
+	}
+}
+
+func TestReadPipeEmitsCloseOnError(t *testing.T) {
+	// 网络中断等读错误：先 error 再 close，让前端既能看到错误也能复位按钮。
+	events := make(chan session.Event, 8)
+	s := &Session{id: "ssh-test", emit: func(e session.Event) { events <- e }, done: make(chan struct{})}
+	s.readPipe(iotest.ErrReader(io.ErrUnexpectedEOF))
+	var types []string
+	for len(events) > 0 {
+		types = append(types, (<-events).Type)
+	}
+	if want := []string{session.EventError, session.EventClose}; !reflect.DeepEqual(types, want) {
+		t.Fatalf("event types = %v, want %v", types, want)
+	}
+}
+
+func TestReadPipeDoesNotEmitCloseAfterActiveClose(t *testing.T) {
+	// 主动 Close() 已关闭 done：readPipe 不应再上报 close，
+	// 否则会和 Manager.Close 发出的 close 重复。
+	events := make(chan session.Event, 8)
+	s := &Session{id: "ssh-test", emit: func(e session.Event) { events <- e }, done: make(chan struct{})}
+	close(s.done)
+	s.readPipe(bytes.NewReader(nil))
+	close(events)
+	if hasEventType(events, session.EventClose) {
+		t.Fatal("readPipe emitted close after active Close")
+	}
+}
+
+func TestEmitCloseOnlyOnce(t *testing.T) {
+	// stdout/stderr 两路 readPipe 可能同时检测到断开，close 只应上报一次。
+	count := 0
+	s := &Session{id: "ssh-test", emit: func(e session.Event) { if e.Type == session.EventClose { count++ } }, done: make(chan struct{})}
+	s.emitClose()
+	s.emitClose()
+	if count != 1 {
+		t.Fatalf("close emitted %d times, want 1", count)
+	}
+}
+
+func hasEventType(events <-chan session.Event, typ string) bool {
+	for e := range events {
+		if e.Type == typ {
+			return true
+		}
+	}
+	return false
 }
