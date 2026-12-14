@@ -51,8 +51,21 @@ export default function MqttConsole() {
   }
   const connect = async () => {
     setError('')
-    try { await createSession('mqtt', { url, version, clientId, username, password, skipTlsVerify, autoReconnect: autoReconnectOn, willEnabled, willTopic, willPayload, willQos: Number(willQos), willRetain, proxy: toProxyPayload(proxyState) }); setParamsOpen(false) }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    let sid = ''
+    try {
+      sid = await createSession('mqtt', { url, version, clientId, username, password, skipTlsVerify, autoReconnect: autoReconnectOn, willEnabled, willTopic, willPayload, willQos: Number(willQos), willRetain, proxy: toProxyPayload(proxyState) })
+      setParamsOpen(false)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      return
+    }
+    // 非自动重连时被动断开会回收会话，重连拿到的是全新 client，服务端没有任何
+    // 订阅；而订阅列表是组件本地 state，跨断线仍然保留。必须把列表重新下发，
+    // 否则会出现「列表显示已订阅、实际却收不到消息」。首次连接时列表为空，不执行。
+    for (const item of subscriptions) {
+      try { await sendSession(sid, { action: 'subscribe', topic: item.topic, subscribeQos: item.qos }) }
+      catch (e) { setError(`恢复订阅 ${item.topic} 失败：${e instanceof Error ? e.message : String(e)}`) }
+    }
   }
   const disconnect = async () => {
     if (!activeSessionId) return
