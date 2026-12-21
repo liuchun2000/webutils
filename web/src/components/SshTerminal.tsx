@@ -41,6 +41,9 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
   const queueRef = useRef<Promise<void>>(Promise.resolve())
   const callbacksRef = useRef({ onInput, onCommand, onReady, onResize, onError })
   const promptRef = useRef<string | null>(null)
+  // 捕获提示符时光标所在的绝对行号（buffer 坐标，含滚动区），用于在回车时汇总
+  // 从提示符行到光标行的全部内容（含粘贴带换行导致屏幕上出现的续行）。
+  const promptRowRef = useRef<number | null>(null)
   const localEchoRef = useRef(localEcho)
   const safeWriteRef = useRef<(text: string) => void>(() => {})
   callbacksRef.current = { onInput, onCommand, onReady, onResize, onError }
@@ -68,6 +71,9 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
 
   useEffect(() => {
     if (!hostRef.current) return
+    // 会话重建（连接/重连/断开）时清空上一会话遗留的行状态，避免误判为“有未提交输入”。
+    promptRef.current = null
+    promptRowRef.current = null
     const terminal = new Terminal({
       cursorBlink: true,
       convertEol: false,
@@ -112,19 +118,35 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
       })
     }
     const dataSubscription = terminal.onData((data) => {
+      // 粘贴在 bracketed paste 模式下会被包成 \x1b[200~...\x1b[201~。
+      // 状态机只看剥离包装后的内容；粘贴点之前的已输入前缀必须保留在 promptRef 中，
+      // 否则下一次按键会把"提示符 + 已输入内容"误记成提示符，导致历史命令被截断。
+      // 发给服务端的仍是原始 data（保留包装，shell 需要它来区分粘贴）。
+      const bracketed = data.includes('\x1b[200~') || data.includes('\x1b[201~')
+      const content = data.replaceAll('\x1b[200~', '').replaceAll('\x1b[201~', '')
+      // xterm 会自动应答远端发来的终端查询（DA/DSR/光标位置/窗口尺寸/焦点上报等），
+      // 这些应答也走 onData，但不是用户输入：连接后 shell 初始化提示符时会立即触发，
+      // 若参与状态机就会把空提示符行快照成 promptRef，导致历史命令一直被判定为“有未提交输入”。
+      // 应答仍需发给服务端（远端在等它），只是不参与提示符/输入状态判断与本地回显。
+      const report = isTerminalReport(content)
       if (data === '\r') {
-        const screenLine = readLogicalLine(terminal)
-        const prompt = promptRef.current
-        if (screenLine !== null && prompt !== null && screenLine.startsWith(prompt)) {
-          callbacksRef.current.onCommand?.(screenLine.slice(prompt.length))
+        const command = readCommandLine(terminal, promptRef.current, promptRowRef.current)
+        if (command !== null) callbacksRef.current.onCommand?.(command)
+        promptRef.current = null
+        promptRowRef.current = null
+      } else if (!report) {
+        // 剪贴板整行复制常带末尾换行，xterm 会把它规整成 \r 并保留在粘贴内容里。
+        // bracketed paste 中的换行只是把内容插入当前命令行，并未提交，不能清空提示符快照。
+        if (content === '\x03' || (!bracketed && (content.includes('\r') || content.includes('\n')))) {
+          promptRef.current = null
+          promptRowRef.current = null
+        } else if (content.length > 0 && promptRef.current === null) {
+          promptRef.current = readLogicalLine(terminal)
+          const buffer = terminal.buffer.active
+          promptRowRef.current = buffer.baseY + buffer.cursorY
         }
-        promptRef.current = null
-      } else if (data === '\x03' || data.includes('\x1b[200~') || data.includes('\x1b[201~') || data.includes('\r') || data.includes('\n')) {
-        promptRef.current = null
-      } else if (promptRef.current === null) {
-        promptRef.current = readLogicalLine(terminal)
       }
-      if (localEchoRef.current) echoInput(safeWrite, data)
+      if (localEchoRef.current && !report) echoInput(safeWrite, content)
       enqueue(() => callbacksRef.current.onInput(data))
     })
     const resizeSubscription = terminal.onResize(({ cols, rows }) => {
@@ -196,6 +218,38 @@ function readLogicalLine(terminal: Terminal): string | null {
     lines.push(line.translateToString(true))
   }
   return lines.join('')
+}
+
+// 判断 onData 内容是否为 xterm 自动生成的终端查询应答（非用户键盘输入）。
+// 覆盖：DA1/DA2（…c）、DSR 状态（…n）、光标位置（…R）、窗口尺寸（…t）、
+// DECRPM（…$y）、键盘协议（…u）、焦点上报（\x1b[I / \x1b[O）、OSC/DCS 应答。
+function isTerminalReport(data: string): boolean {
+  if (data === '\x1b[I' || data === '\x1b[O') return true
+  if (/^\x1b\[[?>]?[\d;]*\$?[cntRyu]$/.test(data)) return true
+  if (/^\x1b[\]P]/.test(data)) return true
+  return false
+}
+
+// 回车时按“提示符行 → 光标行”汇总整条命令：
+// - 自动换行（isWrapped）与粘贴内容里的换行都会让命令跨多行显示，
+//   旧实现只读光标所在逻辑行，粘贴带换行时会把前缀整段丢掉（历史只剩后半截）。
+// - 首段需以捕获的提示符开头，截掉提示符后即命令；硬换行行直接拼接，保持原输入文本。
+function readCommandLine(terminal: Terminal, prompt: string | null, promptRow: number | null): string | null {
+  if (prompt === null || promptRow === null) return null
+  const buffer = terminal.buffer.active
+  const end = buffer.baseY + buffer.cursorY
+  if (end < promptRow || end >= buffer.length) return null
+  let start = promptRow
+  while (start > 0 && buffer.getLine(start)?.isWrapped) start--
+  const lines: string[] = []
+  for (let row = start; row <= end; row++) {
+    const line = buffer.getLine(row)
+    if (!line) return null
+    lines.push(line.translateToString(true))
+  }
+  const full = lines.join('')
+  if (!full.startsWith(prompt)) return null
+  return full.slice(prompt.length)
 }
 
 function echoInput(write: (text: string) => void, data: string) {
