@@ -49,16 +49,34 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
   callbacksRef.current = { onInput, onCommand, onReady, onResize, onError }
   localEchoRef.current = localEcho
 
+  // promptRef 只是「提示符快照」，不能单独当作“有未提交输入”的判据：
+  // 用户把输入删回空行（如敲了空格再退格）后快照仍然存在，会一直拦住历史命令运行。
+  // 因此以屏幕当前行为准：只有当命令行回到提示符（或仅剩空白）时，才清除过期快照并放行；
+  // 若屏幕上仍有真实输入，或是 readCommandLine 无法匹配（可能正在运行程序/提示符已变），
+  // 则保守地视为占用中。也不能在运行历史命令时无条件清空快照——
+  // 那样会把历史命令拼接到用户尚未提交的输入后面。
+  const checkPendingInput = () => {
+    if (promptRef.current === null) return false
+    const terminal = terminalRef.current
+    const text = terminal ? readCommandLine(terminal, promptRef.current, promptRowRef.current) : null
+    if (text !== null && text.trim() === '') {
+      promptRef.current = null
+      promptRowRef.current = null
+      return false
+    }
+    return true
+  }
+
   // 历史命令运行复用与键盘输入相同的串行队列。这里不记录命令：
   // 当前 PTY 会像普通键盘输入一样回显，若确实需要记录，可由现有屏幕读取逻辑处理。
   useImperativeHandle(ref, () => ({
     hasPendingInput() {
-      return promptRef.current !== null
+      return checkPendingInput()
     },
     runCommand(command: string) {
       const value = command.trim()
       if (!value) return Promise.resolve()
-      if (promptRef.current !== null) {
+      if (checkPendingInput()) {
         return Promise.reject(new Error('终端当前有未提交输入或正在运行程序，请先清空后再运行历史命令'))
       }
       const task = queueRef.current.then(() => callbacksRef.current.onInput(`${value}\r`))
