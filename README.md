@@ -6,7 +6,7 @@
 
 - 无登录，启动后浏览器打开 `http://localhost:8421/` 即可使用
 - 所有协议连接由本地服务发起，密码 / token 等敏感数据不出用户网络
-- 统一会话抽象 + 插件式协议驱动，新增协议只需实现 `session.Driver` 并在 `main.go` 注册一行
+- 统一会话抽象 + 插件式协议驱动，后端新增协议只需实现 `session.Driver` 并注册；带交互界面的协议还需前端适配（见 [驱动开发指南](docs/driver-authoring.md)）
 - HTTP 调试台支持粘贴 curl、fetch / Node.js fetch 与 PowerShell 请求命令自动填充
 - 支持 TCP/UDP 端口探测、WebSocket (ws/wss) 双向交互、SSH 密码终端与 MQTT 3.1/3.1.1/5.0 客户端；HTTP/WS/SSH/TCP/MQTT 均可配置 SOCKS5 或 HTTP CONNECT 代理，UDP 不支持代理
 - 长连接面板（SSH / WebSocket / MQTT）在输出区或消息区顶部常驻连接状态条，被动断开时标注原因与时间，不会只剩一个悄悄复位的按钮
@@ -43,6 +43,7 @@ HTTP、WebSocket、SSH、TCP、MQTT 的面板均提供可选代理配置（`mqtt
 make run           # 开发运行（需先 make web 构建前端一次）
 make dev-web       # 前端热更新（Vite，/api 与 /ws 自动代理到 127.0.0.1:8421）
 make build         # 构建单文件二进制 bin/webutils（内嵌前端）
+make build VERSION=1.0.0          # 注入版本号（供 /api/info 与 WS info 返回）
 ./bin/webutils -open              # 默认端口 8421
 ./bin/webutils -port 9000 -open   # 指定端口
 ./bin/webutils -host 0.0.0.0      # 改绑定地址（默认仅回环）
@@ -98,9 +99,15 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 
 ## 新增一个协议驱动
 
-1. 在 `internal/drivers/<name>/` 实现 `session.Driver`（`Name()` + `Open()`）
+后端只需实现并注册，前端目前仍按驱动分支组装界面，端到端清单如下：
+
+1. 在 `internal/drivers/<name>/` 实现 `session.Driver`（`Name()` + `Open()`）与单测
 2. 在 `cmd/webutils/main.go` 注册一行
-3. 前端按需增加该协议的操作面板
+3. 在 `web/src/App.tsx`、`web/src/store.ts` 增加分支，并新建 Console 组件（必要时扩展 `AppState`）
+
+详细契约（config / send / event 三段 JSON、代理接入、事件语义）见 [驱动开发指南](docs/driver-authoring.md)，线路协议见 [RPC 协议](docs/rpc-protocol.md)。安全边界与有意取舍见 [SECURITY.md](SECURITY.md)。
+
+本项目采用 [Apache License 2.0](LICENSE)。
 
 ## 测试
 

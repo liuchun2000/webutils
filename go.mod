@@ -1,4 +1,4 @@
-module webutils
+module github.com/liuchun2000/webutils
 
 go 1.23.4
 

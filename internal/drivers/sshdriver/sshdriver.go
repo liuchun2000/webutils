@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/liuchun2000/webutils/internal/netproxy"
+	"github.com/liuchun2000/webutils/internal/session"
 	"golang.org/x/crypto/ssh"
-	"webutils/internal/netproxy"
-	"webutils/internal/session"
 )
 
 type Driver struct{}

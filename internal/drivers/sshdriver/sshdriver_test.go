@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"webutils/internal/session"
+	"github.com/liuchun2000/webutils/internal/session"
 )
 
 func TestSendForwardsTerminalInputUnchanged(t *testing.T) {
@@ -118,7 +118,11 @@ func TestReadPipeDoesNotEmitCloseAfterActiveClose(t *testing.T) {
 func TestEmitCloseOnlyOnce(t *testing.T) {
 	// stdout/stderr 两路 readPipe 可能同时检测到断开，close 只应上报一次。
 	count := 0
-	s := &Session{id: "ssh-test", emit: func(e session.Event) { if e.Type == session.EventClose { count++ } }, done: make(chan struct{})}
+	s := &Session{id: "ssh-test", emit: func(e session.Event) {
+		if e.Type == session.EventClose {
+			count++
+		}
+	}, done: make(chan struct{})}
 	s.emitClose()
 	s.emitClose()
 	if count != 1 {

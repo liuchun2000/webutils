@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"webutils/internal/session"
+	"github.com/liuchun2000/webutils/internal/session"
 )
 
 func TestOpenRejectsHeartbeatOverflow(t *testing.T) {

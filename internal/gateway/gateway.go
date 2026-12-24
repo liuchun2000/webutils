@@ -2,10 +2,11 @@
 // 前端与本地服务的唯一通信通道：一个 WS 连接承载所有会话的请求与事件推送。
 //
 // 线路协议（JSON）：
-//   客户端 → 服务端:  {"id":1,"method":"session.create","params":{...}}
-//   服务端 → 客户端:  {"id":1,"ok":true,"result":{...}}
-//                     {"id":1,"ok":false,"error":"..."}
-//   服务端推送:       {"event":"session.event","data":{...Event}}
+//
+//	客户端 → 服务端:  {"id":1,"method":"session.create","params":{...}}
+//	服务端 → 客户端:  {"id":1,"ok":true,"result":{...}}
+//	                  {"id":1,"ok":false,"error":"..."}
+//	服务端推送:       {"event":"session.event","data":{...Event}}
 package gateway
 
 import (
@@ -20,7 +21,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"webutils/internal/session"
+	"github.com/liuchun2000/webutils/internal/session"
 )
 
 const (
@@ -68,9 +69,9 @@ type Gateway struct {
 	manager *session.Manager
 	info    ServerInfo
 
-	mu      sync.Mutex
-	conns   map[string]*connWrap
-	nextID  atomic.Int64
+	mu     sync.Mutex
+	conns  map[string]*connWrap
+	nextID atomic.Int64
 }
 
 type ServerInfo struct {
@@ -84,6 +85,9 @@ func New(m *session.Manager, info ServerInfo) *Gateway {
 	m.SetEventHandler(g.onSessionEvent)
 	return g
 }
+
+// Info 返回服务端版本与驱动列表，供 HTTP /api/info 与 WS info 共用。
+func (g *Gateway) Info() ServerInfo { return g.info }
 
 // onSessionEvent 把会话事件推送给创建该会话的连接。
 func (g *Gateway) onSessionEvent(e session.Event) {
