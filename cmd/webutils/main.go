@@ -15,18 +15,21 @@ import (
 	"strconv"
 	"time"
 
-	assets "webutils"
-	"webutils/internal/drivers/httpdriver"
-	"webutils/internal/drivers/mqttdriver"
-	"webutils/internal/drivers/sshdriver"
-	"webutils/internal/drivers/tcpdriver"
-	"webutils/internal/drivers/udpdriver"
-	"webutils/internal/drivers/wsdriver"
-	"webutils/internal/gateway"
-	"webutils/internal/server"
-	"webutils/internal/session"
-	"webutils/internal/vault"
+	assets "github.com/liuchun2000/webutils"
+	"github.com/liuchun2000/webutils/internal/drivers/httpdriver"
+	"github.com/liuchun2000/webutils/internal/drivers/mqttdriver"
+	"github.com/liuchun2000/webutils/internal/drivers/sshdriver"
+	"github.com/liuchun2000/webutils/internal/drivers/tcpdriver"
+	"github.com/liuchun2000/webutils/internal/drivers/udpdriver"
+	"github.com/liuchun2000/webutils/internal/drivers/wsdriver"
+	"github.com/liuchun2000/webutils/internal/gateway"
+	"github.com/liuchun2000/webutils/internal/server"
+	"github.com/liuchun2000/webutils/internal/session"
+	"github.com/liuchun2000/webutils/internal/vault"
 )
+
+// version 默认版本号，构建时可由 -ldflags -X 覆盖，供 /api/info 与 WS info 共用。
+var version = "0.1.0"
 
 func main() {
 	port := flag.Int("port", portFromEnvOr(8421), "listen port")
@@ -54,7 +57,7 @@ func main() {
 	}
 
 	gw := gateway.New(mgr, gateway.ServerInfo{
-		Version: "0.1.0",
+		Version: version,
 		Drivers: reg.Names(),
 	})
 

@@ -1,0 +1,76 @@
+# RPC 线路协议
+
+前端与本地服务的通信由 HTTP 探活接口和一条 WebSocket 连接组成。实现见 `internal/server/server.go`、`internal/gateway/gateway.go` 与 `web/src/lib/rpc.ts`。
+
+## HTTP 接口
+
+`GET /api/info`（只读，不需要 WS 连接）：
+
+```json
+{"name":"webutils","version":"0.1.0","drivers":["http","mqtt","ssh","tcp","udp","ws"]}
+```
+
+`version` 由构建时 `-ldflags -X main.version=<版本>` 注入，默认值 `0.1.0`；`drivers` 为已注册驱动名，按字母序排列。
+
+## WebSocket 连接
+
+连接地址：`ws://<host>:<port>/ws`（跟随页面协议，HTTPS 时用 `wss://`）。
+
+所有消息均为 JSON 文本帧，分为请求、响应、推送三类：
+
+```json
+// 客户端请求
+{"id":1,"method":"session.create","params":{"driver":"http","config":{}}}
+
+// 服务端响应（成功）
+{"id":1,"ok":true,"result":{"sessionId":"http-1"}}
+
+// 服务端响应（失败）
+{"id":1,"ok":false,"error":"unknown method: xxx"}
+
+// 服务端推送
+{"event":"session.event","data":{"sessionId":"http-1","driver":"http","type":"message","direction":"in","data":{},"time":"2026-01-01T00:00:00Z"}}
+```
+
+`id` 为 `uint64`，由客户端分配并在响应中原样带回；`params` 与 `result` 为 JSON 对象；`error` 非空时表示调用失败。服务端按请求并发处理，写出由连接级互斥锁串行化；客户端通过匹配 `id` 关联响应，通过 `event` 字段区分推送。
+
+### 方法清单
+
+| 方法 | params | result | 说明 |
+| --- | --- | --- | --- |
+| `ping` | 无 | `{"pong":true}` | 探活 |
+| `info` | 无 | `{"version":"...","drivers":[...]}` | 与 `/api/info` 同源的服务端信息 |
+| `session.create` | `{"driver":"http","config":{...}}` | `{"sessionId":"http-1"}` | 创建会话，`config` 结构见驱动开发指南 |
+| `session.send` | `{"sessionId":"http-1","data":{...}}` | `{"sent":true}` | 提交一次交互，`data` 由驱动解释 |
+| `session.close` | `{"sessionId":"http-1"}` | `{"closed":true}` | 主动关闭并回收会话 |
+
+未知方法返回 `{"ok":false,"error":"unknown method: <method>"}`。
+
+## 会话事件推送
+
+`event` 固定为 `session.event`，`data` 为统一事件信封（定义见 `internal/session/session.go`）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `sessionId` | string | 会话 ID，格式 `<driver>-<序号>` |
+| `driver` | string | 驱动名 |
+| `type` | string | `open` / `message` / `error` / `close` / `frame`（`frame` 由 WS 驱动上报） |
+| `direction` | string | `out` / `in` / `none`，可省略 |
+| `data` | object | 驱动自定义载荷，见驱动开发指南 |
+| `time` | string | RFC3339 时间戳 |
+
+### 连接与生命周期语义
+
+- **会话归属**：每个会话记录创建它的 WS 连接 ID；`session.send` / `session.close` 只能由同一连接调用，否则返回 `session access denied`。WS 连接断开时，该连接名下的全部会话会被关闭并释放资源。
+- **主动关闭**：`session.close` 会触发一条 `close` 事件，用于前端复位按钮；驱动无需再上报 `close`。
+- **被动断开**：驱动检测到远端退出或链路中断时上报一次 `close`，`Manager` 先转发事件再回收会话。MQTT 开启自动重连时不上报 `close`，改以 `{"linkState":"down"|"up"}` 的 `message` 事件驱动状态条，会话与按钮保持。
+- **早到事件**：驱动在 `Open` 返回前发出的事件由 `Manager` 暂存，在 `open` 事件之后按序转发。
+
+## 限制与超时
+
+- 单个 WS 帧读上限 32MB；每次 RPC 调用的服务端处理上限为 120s。
+- 服务端每 54s 发送一次 WebSocket Ping，60s 未收到 Pong 则判定连接失效。
+- 前端在 WS 断开后每 1.5s 重连一次；断线时清空运行时会话与流数据，不恢复旧会话（浏览器本地保存的设置与凭据按约定保留）。
+- 驱动侧的超时各不相同：HTTP 默认 30s、TCP 默认 5s，HTTP / TCP / UDP 的 `timeoutMs` 与 WS 的 `heartbeatMs` 上限均为 1 小时。
+
+`cmd/e2etest` 提供了一条基于同一协议栈的最小冒烟测试（ping → info → 创建 HTTP 会话 → 请求 `/api/info` → 等待事件），目标地址当前写死为 `ws://127.0.0.1:8421/ws`。

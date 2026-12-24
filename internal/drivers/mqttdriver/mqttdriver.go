@@ -17,8 +17,8 @@ import (
 	"github.com/eclipse/paho.golang/packets"
 	paho5msg "github.com/eclipse/paho.golang/paho"
 	paho "github.com/eclipse/paho.mqtt.golang"
-	"webutils/internal/netproxy"
-	"webutils/internal/session"
+	"github.com/liuchun2000/webutils/internal/netproxy"
+	"github.com/liuchun2000/webutils/internal/session"
 )
 
 // keepAlive 上限（秒），与 HTTP/TCP/UDP 的 timeoutMs 上限一致（1 小时）。

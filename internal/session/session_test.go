@@ -72,10 +72,10 @@ type closeEmittingSession struct {
 	closeErr error
 }
 
-func (s *closeEmittingSession) ID() string                                { return s.id }
-func (s *closeEmittingSession) Driver() string                            { return "early" }
+func (s *closeEmittingSession) ID() string                                  { return s.id }
+func (s *closeEmittingSession) Driver() string                              { return "early" }
 func (s *closeEmittingSession) Send(context.Context, json.RawMessage) error { return nil }
-func (s *closeEmittingSession) Close() error                              { return s.closeErr }
+func (s *closeEmittingSession) Close() error                                { return s.closeErr }
 func (s *closeEmittingSession) reportClose() {
 	s.emit(Event{SessionID: s.id, Driver: "early", Type: EventClose, Time: time.Now()})
 }

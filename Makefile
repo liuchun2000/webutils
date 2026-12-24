@@ -1,5 +1,8 @@
 .PHONY: web dev build run clean
 
+VERSION ?= 0.1.0
+LDFLAGS := -X main.version=$(VERSION)
+
 # 构建前端（产出 web/dist）
 web:
 	cd web && npm ci && npm run build
@@ -10,11 +13,11 @@ dev-web:
 
 # 构建单文件二进制（含前端）
 build: web
-	go build -o bin/webutils ./cmd/webutils
+	go build -ldflags "$(LDFLAGS)" -o bin/webutils ./cmd/webutils
 
 # 本地运行
 run:
-	go run ./cmd/webutils -open
+	go run -ldflags "$(LDFLAGS)" ./cmd/webutils -open
 
 clean:
 	rm -rf bin web/dist

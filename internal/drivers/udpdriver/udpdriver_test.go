@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"webutils/internal/session"
+	"github.com/liuchun2000/webutils/internal/session"
 )
 
 func TestSendReportsUDPResponse(t *testing.T) {

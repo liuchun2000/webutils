@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"webutils/internal/netproxy"
-	"webutils/internal/session"
+	"github.com/liuchun2000/webutils/internal/netproxy"
+	"github.com/liuchun2000/webutils/internal/session"
 )
 
 type Driver struct{}

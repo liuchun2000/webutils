@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strings"
 
-	"webutils/internal/gateway"
-	"webutils/internal/session"
+	"github.com/liuchun2000/webutils/internal/gateway"
+	"github.com/liuchun2000/webutils/internal/session"
 )
 
 // New 组装并返回 http.Handler。
@@ -21,7 +21,7 @@ func New(mgr *session.Manager, gw *gateway.Gateway, distFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"name":    "webutils",
-			"version": "0.1.0",
+			"version": gw.Info().Version,
 			"drivers": mgr.Drivers(),
 		})
 	})

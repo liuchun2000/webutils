@@ -18,12 +18,12 @@ type request struct {
 }
 
 type response struct {
-	ID     uint64          `json:"id"`
-	OK     bool            `json:"ok"`
-	Result any             `json:"result"`
-	Error  string          `json:"error"`
-	Event  string          `json:"event"`
-	Data   any             `json:"data"`
+	ID     uint64 `json:"id"`
+	OK     bool   `json:"ok"`
+	Result any    `json:"result"`
+	Error  string `json:"error"`
+	Event  string `json:"event"`
+	Data   any    `json:"data"`
 }
 
 type sessionEvent struct {

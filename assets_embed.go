@@ -1,7 +1,7 @@
 // Package assets 内嵌前端构建产物 web/dist。
 // 构建顺序：先 `make web`（npm run build 产出 web/dist），
 // 再 `go build`；dist 缺失时用占位 index.html 也能编译。
-// 本包位于模块根目录，因此 import 路径为 "webutils"。
+// 本包位于模块根目录，因此 import 路径为 "github.com/liuchun2000/webutils"。
 package assets
 
 import (
