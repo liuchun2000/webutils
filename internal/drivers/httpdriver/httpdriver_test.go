@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/liuchun2000/webutils/internal/driverutil"
 	"github.com/liuchun2000/webutils/internal/session"
 )
 
@@ -18,7 +19,7 @@ func TestRequestTimeout(t *testing.T) {
 		{name: "default", want: 30 * time.Second},
 		{name: "zero uses default", timeoutMs: 0, want: 30 * time.Second},
 		{name: "custom timeout may exceed default", timeoutMs: 45_000, want: 45 * time.Second},
-		{name: "maximum timeout", timeoutMs: maxTimeoutMs, want: time.Hour},
+		{name: "maximum timeout", timeoutMs: driverutil.MaxTimeoutMs, want: time.Hour},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -34,7 +35,7 @@ func TestRequestTimeout(t *testing.T) {
 }
 
 func TestRequestTimeoutRejectsOverflow(t *testing.T) {
-	if _, err := requestTimeout(maxTimeoutMs + 1); err == nil {
+	if _, err := requestTimeout(driverutil.MaxTimeoutMs + 1); err == nil {
 		t.Fatal("requestTimeout accepted a value above the maximum")
 	}
 	if _, err := requestTimeout(int(^uint(0) >> 1)); err == nil {

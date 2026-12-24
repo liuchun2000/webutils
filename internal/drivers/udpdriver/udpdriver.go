@@ -4,22 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/liuchun2000/webutils/internal/driverutil"
 	"github.com/liuchun2000/webutils/internal/session"
 )
 
 type Driver struct{}
 
-const maxTimeoutMs = 3_600_000
-
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "udp" }
+
+func (d *Driver) Describe() session.Description {
+	return session.Description{Name: "udp", Label: "UDP 探测", Config: []session.ConfigField{}}
+}
 func (d *Driver) Open(_ context.Context, id string, _ json.RawMessage, emit session.EventHandler) (session.Session, error) {
 	return &Session{id: id, emit: emit}, nil
 }
@@ -45,8 +47,8 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		s.emitResult("error", "请输入有效的主机和端口")
 		return nil
 	}
-	if p.TimeoutMs > maxTimeoutMs {
-		return fmt.Errorf("timeoutMs must not exceed %d", maxTimeoutMs)
+	if err := driverutil.ValidateTimeoutMs(p.TimeoutMs); err != nil {
+		return err
 	}
 	c, err := (&net.Dialer{}).DialContext(ctx, "udp", net.JoinHostPort(p.Host, strconv.Itoa(p.Port)))
 	if err != nil {
@@ -73,7 +75,7 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		}
 		return nil
 	}
-	s.emit(session.Event{SessionID: s.id, Driver: "udp", Type: session.EventMessage, Direction: "in", Time: time.Now(), Data: mustJSON(map[string]any{"status": "response", "message": "收到 UDP 响应", "payload": string(buf[:n])})})
+	s.emit(session.Event{SessionID: s.id, Driver: "udp", Type: session.EventMessage, Direction: "in", Time: time.Now(), Data: driverutil.EventJSON(map[string]any{"status": "response", "message": "收到 UDP 响应", "payload": string(buf[:n])})})
 	return nil
 }
 
@@ -100,7 +102,6 @@ func (s *Session) emitResult(status, msg string) {
 	if status == "error" {
 		t = session.EventError
 	}
-	s.emit(session.Event{SessionID: s.id, Driver: "udp", Type: t, Direction: "in", Time: time.Now(), Data: mustJSON(map[string]string{"status": status, "message": msg})})
+	s.emit(session.Event{SessionID: s.id, Driver: "udp", Type: t, Direction: "in", Time: time.Now(), Data: driverutil.EventJSON(map[string]string{"status": status, "message": msg})})
 }
-func (s *Session) Close() error      { return nil }
-func mustJSON(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+func (s *Session) Close() error { return nil }

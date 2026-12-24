@@ -10,13 +10,13 @@ package httpdriver
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
 	"time"
 
+	"github.com/liuchun2000/webutils/internal/driverutil"
 	"github.com/liuchun2000/webutils/internal/netproxy"
 	"github.com/liuchun2000/webutils/internal/session"
 )
@@ -24,18 +24,24 @@ import (
 type Driver struct{}
 
 const defaultTimeout = 30 * time.Second
-const maxTimeoutMs = 3_600_000
 
 func New() *Driver { return &Driver{} }
 
 func (d *Driver) Name() string { return "http" }
 
+func (d *Driver) Describe() session.Description {
+	return session.Description{
+		Name: "http", Label: "HTTP/HTTPS", SupportsProxy: true,
+		Config: []session.ConfigField{session.ProxyConfigFields()},
+	}
+}
+
 func requestTimeout(timeoutMs int) (time.Duration, error) {
 	if timeoutMs <= 0 {
 		return defaultTimeout, nil
 	}
-	if timeoutMs > maxTimeoutMs {
-		return 0, fmt.Errorf("timeoutMs must not exceed %d", maxTimeoutMs)
+	if err := driverutil.ValidateTimeoutMs(timeoutMs); err != nil {
+		return 0, err
 	}
 	return time.Duration(timeoutMs) * time.Millisecond, nil
 }
@@ -135,7 +141,7 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		s.emit(session.Event{
 			SessionID: s.id, Driver: "http", Type: session.EventError,
 			Direction: "in", Time: time.Now(),
-			Data: mustJSON(map[string]string{"message": err.Error()}),
+			Data: driverutil.EventJSON(map[string]string{"message": err.Error()}),
 		})
 		return nil
 	}
@@ -151,7 +157,7 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	s.emit(session.Event{
 		SessionID: s.id, Driver: "http", Type: session.EventMessage,
 		Direction: "in", Time: time.Now(),
-		Data: mustJSON(Response{
+		Data: driverutil.EventJSON(Response{
 			Status:     resp.StatusCode,
 			StatusText: resp.Status,
 			Headers:    headers,
@@ -171,14 +177,6 @@ func (s *Session) Close() error {
 func (s *Session) emitError(msg string) {
 	s.emit(session.Event{
 		SessionID: s.id, Driver: "http", Type: session.EventError,
-		Time: time.Now(), Data: mustJSON(map[string]string{"message": msg}),
+		Time: time.Now(), Data: driverutil.EventJSON(map[string]string{"message": msg}),
 	})
-}
-
-func mustJSON(v any) json.RawMessage {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return json.RawMessage(`{"message":"marshal error"}`)
-	}
-	return b
 }

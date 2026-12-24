@@ -28,6 +28,9 @@ const (
 	writeWait  = 10 * time.Second
 	pongWait   = 60 * time.Second
 	pingPeriod = (pongWait * 9) / 10
+
+	// ProtocolVersion 是 WS RPC 线路协议版本，随 info 与 /api/info 暴露给客户端。
+	ProtocolVersion = "1"
 )
 
 type request struct {
@@ -64,10 +67,14 @@ func (c *connWrap) send(v any) error {
 	return c.conn.WriteMessage(websocket.TextMessage, b)
 }
 
+// rpcHandler 是单个 RPC 方法的处理函数，由 Gateway.handlers 按方法名索引。
+type rpcHandler func(ctx context.Context, connID string, req *request) (json.RawMessage, error)
+
 // Gateway 是 WS RPC 网关：维护连接表，并把会话事件路由回创建它的连接。
 type Gateway struct {
-	manager *session.Manager
-	info    ServerInfo
+	manager  *session.Manager
+	info     ServerInfo
+	handlers map[string]rpcHandler
 
 	mu     sync.Mutex
 	conns  map[string]*connWrap
@@ -75,12 +82,24 @@ type Gateway struct {
 }
 
 type ServerInfo struct {
-	Version string   `json:"version"`
-	Drivers []string `json:"drivers"`
+	Version         string   `json:"version"`
+	ProtocolVersion string   `json:"protocolVersion"`
+	Drivers         []string `json:"drivers"`
 }
 
 func New(m *session.Manager, info ServerInfo) *Gateway {
+	if info.ProtocolVersion == "" {
+		info.ProtocolVersion = ProtocolVersion
+	}
 	g := &Gateway{manager: m, info: info, conns: make(map[string]*connWrap)}
+	g.handlers = map[string]rpcHandler{
+		"ping":             g.handlePing,
+		"info":             g.handleInfo,
+		"drivers.describe": g.handleDriversDescribe,
+		"session.create":   g.handleSessionCreate,
+		"session.send":     g.handleSessionSend,
+		"session.close":    g.handleSessionClose,
+	}
 	// 全局只注册一次事件回调；路由依据 manager 内记录的会话归属。
 	m.SetEventHandler(g.onSessionEvent)
 	return g
@@ -184,57 +203,69 @@ func (g *Gateway) dispatch(connID string, c *connWrap, req *request) {
 	}
 }
 
+// handle 按方法名分派到已注册的 RPC handler。
 func (g *Gateway) handle(ctx context.Context, connID string, req *request) (json.RawMessage, error) {
-	switch req.Method {
-	case "ping":
-		return json.RawMessage(`{"pong":true}`), nil
-
-	case "info":
-		b, _ := json.Marshal(g.info)
-		return b, nil
-
-	case "session.create":
-		var p struct {
-			Driver string          `json:"driver"`
-			Config json.RawMessage `json:"config"`
-		}
-		if err := json.Unmarshal(req.Params, &p); err != nil {
-			return nil, err
-		}
-		id, err := g.manager.Create(ctx, connID, p.Driver, p.Config)
-		if err != nil {
-			return nil, err
-		}
-		return json.RawMessage(`{"sessionId":"` + id + `"}`), nil
-
-	case "session.send":
-		var p struct {
-			SessionID string          `json:"sessionId"`
-			Data      json.RawMessage `json:"data"`
-		}
-		if err := json.Unmarshal(req.Params, &p); err != nil {
-			return nil, err
-		}
-		if err := g.manager.Send(ctx, connID, p.SessionID, p.Data); err != nil {
-			return nil, err
-		}
-		return json.RawMessage(`{"sent":true}`), nil
-
-	case "session.close":
-		var p struct {
-			SessionID string `json:"sessionId"`
-		}
-		if err := json.Unmarshal(req.Params, &p); err != nil {
-			return nil, err
-		}
-		if err := g.manager.Close(connID, p.SessionID); err != nil {
-			return nil, err
-		}
-		return json.RawMessage(`{"closed":true}`), nil
-
-	default:
+	h, ok := g.handlers[req.Method]
+	if !ok {
 		return nil, methodError(req.Method)
 	}
+	return h(ctx, connID, req)
+}
+
+func (g *Gateway) handlePing(context.Context, string, *request) (json.RawMessage, error) {
+	return json.RawMessage(`{"pong":true}`), nil
+}
+
+func (g *Gateway) handleInfo(context.Context, string, *request) (json.RawMessage, error) {
+	b, _ := json.Marshal(g.info)
+	return b, nil
+}
+
+func (g *Gateway) handleDriversDescribe(context.Context, string, *request) (json.RawMessage, error) {
+	b, _ := json.Marshal(map[string]any{"drivers": g.manager.Describe()})
+	return b, nil
+}
+
+func (g *Gateway) handleSessionCreate(ctx context.Context, connID string, req *request) (json.RawMessage, error) {
+	var p struct {
+		Driver string          `json:"driver"`
+		Config json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(req.Params, &p); err != nil {
+		return nil, err
+	}
+	id, err := g.manager.Create(ctx, connID, p.Driver, p.Config)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(`{"sessionId":"` + id + `"}`), nil
+}
+
+func (g *Gateway) handleSessionSend(ctx context.Context, connID string, req *request) (json.RawMessage, error) {
+	var p struct {
+		SessionID string          `json:"sessionId"`
+		Data      json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if err := g.manager.Send(ctx, connID, p.SessionID, p.Data); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(`{"sent":true}`), nil
+}
+
+func (g *Gateway) handleSessionClose(_ context.Context, connID string, req *request) (json.RawMessage, error) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(req.Params, &p); err != nil {
+		return nil, err
+	}
+	if err := g.manager.Close(connID, p.SessionID); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(`{"closed":true}`), nil
 }
 
 type methodError string

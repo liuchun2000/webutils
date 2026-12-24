@@ -22,19 +22,38 @@ type Driver struct{}
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "ssh" }
 
+func (d *Driver) Describe() session.Description {
+	return session.Description{
+		Name: "ssh", Label: "SSH 终端", SupportsProxy: true,
+		Config: []session.ConfigField{
+			{Name: "host", Type: "string", Required: true},
+			{Name: "port", Type: "number", Required: true, Default: 22},
+			{Name: "username", Type: "string", Required: true},
+			{Name: "password", Type: "string", Required: true},
+			{Name: "hostKeyFingerprint", Type: "string"},
+			session.ProxyConfigFields(),
+			{Name: "proxyType", Type: "string", Enum: []string{"", "direct", "socks5", "socks5h", "http", "https"}},
+			{Name: "proxyHost", Type: "string"},
+			{Name: "proxyPort", Type: "number"},
+			{Name: "proxyUsername", Type: "string"},
+			{Name: "proxyPassword", Type: "string"},
+		},
+	}
+}
+
 // dialTimeout 是 session.create 阶段代理拨号的上限（SSH 协议握手另有 10s）。
 // 网关 ctx 有 120s deadline，不显式收紧会让静默 SOCKS5 代理挂到两分钟。
 // 声明为变量便于单测注入更短的值；生产使用 netproxy.DefaultDialTimeout。
 var dialTimeout = netproxy.DefaultDialTimeout
 
 type Config struct {
-	Host               string `json:"host"`
-	Port               int    `json:"port"`
-	Username           string `json:"username"`
-	Password           string `json:"password"`
-	HostKeyFingerprint string `json:"hostKeyFingerprint"`
-	// 代理配置保留旧的扁平字段以兼容既有前端；ProxyType 缺省时按 socks5h 处理，
-	// 与旧版「域名交给代理解析」的行为一致。
+	Host               string          `json:"host"`
+	Port               int             `json:"port"`
+	Username           string          `json:"username"`
+	Password           string          `json:"password"`
+	HostKeyFingerprint string          `json:"hostKeyFingerprint"`
+	Proxy              netproxy.Config `json:"proxy"`
+	// 旧版扁平代理字段保留兼容；填写时的行为与嵌套 proxy 一致。
 	ProxyType     string `json:"proxyType"`
 	ProxyHost     string `json:"proxyHost"`
 	ProxyPort     int    `json:"proxyPort"`
@@ -43,6 +62,9 @@ type Config struct {
 }
 
 func (c Config) proxyConfig() netproxy.Config {
+	if c.Proxy.Type != "" || c.Proxy.Host != "" || c.Proxy.Port != 0 {
+		return c.Proxy
+	}
 	typ := c.ProxyType
 	if typ == "" && c.ProxyHost != "" {
 		typ = "socks5h" // 兼容旧配置

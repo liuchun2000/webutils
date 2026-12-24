@@ -29,21 +29,23 @@ const SshTerminal = lazy(() => import('./SshTerminal'))
 
 type Protocol = 'tcp' | 'udp' | 'ws' | 'ssh'
 
-export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
+export default function ProtocolConsole() {
+  const protocol = useApp((s) => s.activeDriver) as Protocol
   const createSession = useApp((s) => s.createSession)
   const sendSession = useApp((s) => s.sendSession)
   const closeSession = useApp((s) => s.closeSession)
   const activeSessionId = useApp((s) => s.activeSessionId)
   const stream = useApp((s) => s.stream)
-  const wsFrames = useApp((s) => s.wsFrames)
+  const frames = useApp((s) => s.frames)
   const clearStream = useApp((s) => s.clearStream)
-  const clearWsFrames = useApp((s) => s.clearWsFrames)
+  const clearFrames = useApp((s) => s.clearFrames)
+  const wsFrames = frames.filter((f) => f.sessionId === activeSessionId)
   const [host, setHost] = useSavedValue(`${protocol}.host`, '127.0.0.1')
   const [port, setPort] = useSavedValue(`${protocol}.port`, protocol === 'ssh' ? '22' : protocol === 'ws' ? '8080' : '80')
   const [username, setUsername] = useSavedValue('ssh.username', 'root')
   const [password, setPassword] = useSavedValue('ssh.password', '')
   const [hostKeyFingerprint, setHostKeyFingerprint] = useSavedValue('ssh.hostKeyFingerprint', '')
-  // 统一代理状态：SSH 沿用旧的扁平存储 key，ws/tcp 用嵌套 key。
+  // SSH 沿用旧的本地存储键以兼容已保存配置，提交给后端时统一使用嵌套 proxy。
   const [proxyState, proxySetters] = useProxyState(protocol, protocol === 'ssh')
   const [url, setUrl] = useSavedValue('ws.url', 'ws://127.0.0.1:8080')
   const [heartbeatMs, setHeartbeatMs] = useSavedValue('ws.heartbeatMs', '10000')
@@ -80,13 +82,10 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
         const normalized = /^wss?:\/\//i.test(url) ? url : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${url}`
         await createSession('ws', { url: normalized, mode: wsMode, heartbeatMs: Number(heartbeatMs) || 0, heartbeatMessage, heartbeatResponse, showHeartbeat, proxy: toProxyPayload(proxyState) })
       } else {
-        // SSH 驱动仍用扁平代理字段，映射回去以兼容阶段 1 的后端契约。
         const proxy = toProxyPayload(proxyState)
         let successfulFingerprint = hostKeyFingerprint
         const sshConfig = (fp: string) => ({
-          host, port: Number(port), username, password, hostKeyFingerprint: fp,
-          proxyType: proxy?.type ?? '', proxyHost: proxy?.host ?? '', proxyPort: proxy?.port ?? 0,
-          proxyUsername: proxy?.username ?? '', proxyPassword: proxy?.password ?? '',
+          host, port: Number(port), username, password, hostKeyFingerprint: fp, proxy,
         })
         try {
           await createSession('ssh', sshConfig(hostKeyFingerprint))
@@ -272,7 +271,7 @@ export default function ProtocolConsole({ protocol }: { protocol: Protocol }) {
     {protocol === 'ws' && <aside className="flex min-h-[180px] flex-1 flex-col overflow-hidden border border-zinc-200 bg-white lg:min-h-0 lg:w-[360px] lg:flex-none">
       <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs text-zinc-600">
         <span>WebSocket 消息 ({wsFrames.length})</span>
-        <button onClick={clearWsFrames} className="hover:text-zinc-900">清空</button>
+        <button onClick={clearFrames} className="hover:text-zinc-900">清空</button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100">
         {wsFrames.map(frame => <div key={frame.id} className="mb-2 border-b border-zinc-800 pb-2 last:border-0">

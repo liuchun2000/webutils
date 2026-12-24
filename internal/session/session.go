@@ -75,6 +75,9 @@ func (m *Manager) OwnerOf(sessionID string) string {
 // Drivers 返回已注册驱动的名称列表。
 func (m *Manager) Drivers() []string { return m.reg.Names() }
 
+// Describe 返回所有驱动的自描述信息。
+func (m *Manager) Describe() []Description { return m.reg.Describe() }
+
 // Create 新建会话，ownerConnID 标记创建者（网关连接 ID）。
 func (m *Manager) Create(ctx context.Context, ownerConnID, driverName string, cfg json.RawMessage) (string, error) {
 	d, err := m.reg.Get(driverName)

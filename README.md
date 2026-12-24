@@ -68,7 +68,8 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
                                              vault: 凭据存储(本地明文骨架)
 ```
 
-- `internal/session` — 统一会话抽象：Session 接口、Event 事件流、驱动注册表
+- `internal/session` — 统一会话抽象：Session 接口、Event 事件流、驱动注册表与自描述
+- `internal/driverutil` — 驱动共用的超时上限与事件序列化辅助
 - `internal/gateway` — WS RPC 网关：一个 WebSocket 承载所有会话的请求与事件推送
 - `internal/server` — HTTP 服务组装：`/api/info`、`/ws` 挂载与内嵌静态资源（SPA 兜底）
 - `internal/drivers/` — 协议驱动（http、tcp、udp、ws/wss、ssh、mqtt）
@@ -83,9 +84,9 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 服务端推送:       {"event":"session.event","data":{...SessionEvent}}
 ```
 
-已实现的 WS 方法：`ping`、`info`、`session.create`、`session.send`、`session.close`；未知方法返回 `ok:false` 与 `unknown method: xxx`。
+已实现的 WS 方法：`ping`、`info`、`drivers.describe`、`session.create`、`session.send`、`session.close`；未知方法返回 `ok:false` 与 `unknown method: xxx`。`drivers.describe` 返回各驱动的 config 字段描述，供外部客户端自动发现配置契约。
 
-另有一个只读 HTTP 接口 `GET /api/info`，返回 `{"name":"webutils","version":"0.1.0","drivers":[...]}`，`drivers` 为已注册驱动名（字母序），适合在不建 WS 连接时探活。
+另有一个只读 HTTP 接口 `GET /api/info`，返回 `{"name":"webutils","version":"0.1.0","protocolVersion":"1","drivers":[...]}`，`drivers` 为已注册驱动名（字母序），适合在不建 WS 连接时探活。
 
 ## 运行时行为
 
@@ -99,21 +100,22 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 
 ## 新增一个协议驱动
 
-后端只需实现并注册，前端目前仍按驱动分支组装界面，端到端清单如下：
+后端只需实现并注册，前端按驱动声明表组装界面，端到端清单如下：
 
-1. 在 `internal/drivers/<name>/` 实现 `session.Driver`（`Name()` + `Open()`）与单测
+1. 在 `internal/drivers/<name>/` 实现 `session.Driver`（`Name()` + `Open()`），可选实现 `Describe()` 提供配置自描述，并补单测
 2. 在 `cmd/webutils/main.go` 注册一行
-3. 在 `web/src/App.tsx`、`web/src/store.ts` 增加分支，并新建 Console 组件（必要时扩展 `AppState`）
+3. 在 `web/src/drivers/registry.ts` 增加驱动声明（Console 组件、事件归约器、存储键前缀），并新建 Console 组件
 
-详细契约（config / send / event 三段 JSON、代理接入、事件语义）见 [驱动开发指南](docs/driver-authoring.md)，线路协议见 [RPC 协议](docs/rpc-protocol.md)。安全边界与有意取舍见 [SECURITY.md](SECURITY.md)。
+详细契约（config / send / event 三段 JSON、代理接入、事件语义）见 [驱动开发指南](docs/driver-authoring.md)，线路协议见 [RPC 协议](docs/rpc-protocol.md)。安全边界与有意取舍见 [SECURITY.md](SECURITY.md)，贡献约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 本项目采用 [Apache License 2.0](LICENSE)。
 
 ## 测试
 
 ```bash
-go test ./...         # 驱动与会话层单元测试（ssh / tcp / udp / ws / mqtt / session）
-go run ./cmd/e2etest  # WS RPC 端到端冒烟测试，需服务已在 127.0.0.1:8421 运行
+go test ./...                                        # 驱动、网关、服务与会话层单元测试
+cd web && npm test                                   # 前端事件归约单元测试（vitest）
+go run ./cmd/e2etest -url ws://127.0.0.1:8421/ws     # WS RPC 端到端冒烟，需服务已运行
 ```
 
-`cmd/e2etest` 的目标地址写死为 `ws://127.0.0.1:8421/ws`，改过端口时需同步修改。
+`cmd/e2etest` 默认连接 `ws://127.0.0.1:8421/ws`，可用 `-url` 指定其他地址，HTTP 闭环目标地址会从 WS 地址自动推导。
