@@ -49,11 +49,9 @@ func main() {
 	reg.Register(mqttdriver.New())
 	mgr := session.NewManager(reg)
 
-	// 凭据保险库（骨架）
+	// 确保数据目录就绪；vault 尚未接入 RPC 与前端，当前不读写凭据。
 	if vp, err := vault.DefaultPath(); err == nil {
-		if s, err := vault.Open(vp); err == nil {
-			_ = s // TODO: 接入 RPC（vault.get / vault.put），当前仅确保目录就绪
-		}
+		_, _ = vault.Open(vp)
 	}
 
 	gw := gateway.New(mgr, gateway.ServerInfo{

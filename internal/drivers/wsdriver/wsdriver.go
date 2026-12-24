@@ -28,6 +28,22 @@ var dialTimeout = netproxy.DefaultDialTimeout
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "ws" }
 
+func (d *Driver) Describe() session.Description {
+	return session.Description{
+		Name: "ws", Label: "WebSocket", SupportsProxy: true,
+		Config: []session.ConfigField{
+			{Name: "url", Type: "string", Required: true},
+			{Name: "mode", Type: "string", Default: "message", Enum: []string{"message", "shell"}},
+			{Name: "headers", Type: "object"},
+			{Name: "heartbeatMs", Type: "number", Default: 0},
+			{Name: "heartbeatMessage", Type: "string"},
+			{Name: "heartbeatResponse", Type: "string"},
+			{Name: "showHeartbeat", Type: "boolean", Default: false},
+			session.ProxyConfigFields(),
+		},
+	}
+}
+
 type Config struct {
 	URL               string            `json:"url"`
 	Mode              string            `json:"mode"`

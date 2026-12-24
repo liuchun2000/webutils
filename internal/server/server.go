@@ -20,9 +20,10 @@ func New(mgr *session.Manager, gw *gateway.Gateway, distFS fs.FS) http.Handler {
 
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"name":    "webutils",
-			"version": gw.Info().Version,
-			"drivers": mgr.Drivers(),
+			"name":            "webutils",
+			"version":         gw.Info().Version,
+			"protocolVersion": gw.Info().ProtocolVersion,
+			"drivers":         mgr.Drivers(),
 		})
 	})
 

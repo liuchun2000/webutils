@@ -21,6 +21,8 @@ type Driver interface {
 - `Send` 返回错误会作为 RPC 失败回给调用方；解析或业务层面的错误若需展示在面板中，应通过 `error` 事件上报并返回 `nil`（如 `httpdriver` 的做法）。
 - 驱动判定连接已被动断开时上报一次 `EventClose`，`Manager` 会先转发该事件再回收会话并调用 `Close()`；主动 `session.close` 由 `Manager` 负责发 `close` 事件，驱动不要重复上报。
 
+驱动可选实现 `session.Describer`（`Describe() session.Description`），返回名称、展示标签、config 字段描述与 `SupportsProxy`。`drivers.describe` RPC 会汇总所有驱动描述，供外部客户端（CLI / TUI）自动发现配置契约；前端表单仍由各 Console 组件定制，不强制从 schema 生成。通用代理字段可用 `session.ProxyConfigFields()` 组合。
+
 ## 三段 JSON 约定
 
 驱动与前端之间有三段各自独立的 JSON 数据，互不混用：
@@ -54,7 +56,7 @@ type Driver interface {
 | `tcp` | `proxy` | `host`、`port`、`timeoutMs` | `connected`、`message` |
 | `udp` | 不使用 | `host`、`port`、`payload`、`timeoutMs` | `status`（`response`/`closed`/`inconclusive`/`error`）、`message`、`payload` |
 | `ws` | `url`、`mode`、`headers`、`heartbeatMs`、`heartbeatMessage`、`heartbeatResponse`、`showHeartbeat`、`proxy` | `message` | `message`、`binary`、`heartbeat`、`frame` 事件记录收发帧 |
-| `ssh` | `host`、`port`、`username`、`password`、`hostKeyFingerprint` 及扁平 `proxy*` 字段 | `type`（`resize` 时带 `cols`/`rows`）、`input` | `text` |
+| `ssh` | `host`、`port`、`username`、`password`、`hostKeyFingerprint`、`proxy`（兼容旧扁平 `proxy*` 字段） | `type`（`resize` 时带 `cols`/`rows`）、`input` | `text` |
 | `mqtt` | `url`、`version`、`clientId`、`username`、`password`、`cleanStart`、`keepAlive`、`skipTlsVerify`、`autoReconnect`、遗嘱字段、`proxy` | `action`（`subscribe`/`unsubscribe`/`publish`）、`topic`、`payload`、`subscribeQos`、`publishQos`、`retain` | `action`、`topic`、`payload`、`qos`、`retain`、`connected`、`linkState` |
 
 代理配置统一使用 `netproxy.Config`（`internal/netproxy/netproxy.go`）：`type`（空/`direct`/`socks5`/`socks5h`/`http`/`https`）、`host`、`port`、`username`、`password`，在驱动 config 中以 `proxy` 字段嵌入。UDP 固定直连，不支持代理。
@@ -67,12 +69,11 @@ type Driver interface {
 
 ## 前端接入清单
 
-后端注册后，前端驱动下拉框会出现新名称，但界面不会自动适配；端到端支持还需：
+后端注册后，前端驱动下拉框会出现新名称；端到端支持还需：
 
-1. `web/src/App.tsx`：在驱动选择分支中挂载新协议的 Console 组件。
-2. `web/src/store.ts`：在 `onEvent` 的 `if (e.driver === ...)` 事件归约链中处理新驱动的 `message` / `error` / `close` 与断连清理。
-3. 新建 `web/src/components/<Name>Console.tsx`：按三段时间线组装表单、发送动作和结果展示，复用 `web/src/lib/rpc.ts` 与 `web/src/lib/savedSettings.ts`。
-4. `web/src/store.ts` 的 `AppState`：若新协议有专属运行时列表或连接状态，需增加对应字段与清理逻辑。
-5. `README.md`：补充特性、配置与运行时行为说明。
+1. `web/src/drivers/registry.ts`：新增一项驱动声明（id、label、布局、Console 组件、事件归约器、存储键前缀）。`App.tsx` 与 `store.ts` 都从此声明表读取，不再按驱动名硬编码分支。
+2. 新建 `web/src/components/<Name>Console.tsx`：按三段时间线组装表单、发送动作和结果展示，复用 `web/src/lib/rpc.ts` 与 `web/src/lib/savedSettings.ts`。
+3. `web/src/lib/eventReducer.ts`：若新协议的事件语义无法由现有归约器覆盖，补充纯函数归约器，并在 `web/src/lib/eventReducer.test.ts` 中覆盖关键状态转换。
+4. `README.md`：补充特性、配置与运行时行为说明。
 
-当前 `/api/info` 只返回驱动名列表，不包含配置 schema；第三方驱动无法自带 UI，外部客户端也无法自动发现配置字段。
+前端面板仍由各 Console 组件按协议定制，不由后端 config schema 自动生成；`drivers.describe` 面向外部客户端与文档化配置契约。

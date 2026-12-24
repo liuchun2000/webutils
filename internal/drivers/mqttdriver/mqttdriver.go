@@ -38,6 +38,29 @@ type Driver struct{}
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "mqtt" }
 
+func (d *Driver) Describe() session.Description {
+	return session.Description{
+		Name: "mqtt", Label: "MQTT 客户端", SupportsProxy: true,
+		Config: []session.ConfigField{
+			{Name: "url", Type: "string", Required: true},
+			{Name: "version", Type: "string", Default: "3.1.1", Enum: []string{"3.1", "3.1.1", "5.0"}},
+			{Name: "clientId", Type: "string"},
+			{Name: "username", Type: "string"},
+			{Name: "password", Type: "string"},
+			{Name: "cleanStart", Type: "boolean"},
+			{Name: "keepAlive", Type: "number", Default: 60},
+			{Name: "skipTlsVerify", Type: "boolean", Default: false},
+			{Name: "autoReconnect", Type: "boolean"},
+			{Name: "willEnabled", Type: "boolean", Default: false},
+			{Name: "willTopic", Type: "string"},
+			{Name: "willPayload", Type: "string"},
+			{Name: "willQos", Type: "number", Default: 0},
+			{Name: "willRetain", Type: "boolean", Default: false},
+			session.ProxyConfigFields(),
+		},
+	}
+}
+
 type Config struct {
 	URL           string `json:"url"`
 	Version       string `json:"version"`

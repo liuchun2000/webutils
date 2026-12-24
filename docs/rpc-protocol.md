@@ -7,10 +7,10 @@
 `GET /api/info`（只读，不需要 WS 连接）：
 
 ```json
-{"name":"webutils","version":"0.1.0","drivers":["http","mqtt","ssh","tcp","udp","ws"]}
+{"name":"webutils","version":"0.1.0","protocolVersion":"1","drivers":["http","mqtt","ssh","tcp","udp","ws"]}
 ```
 
-`version` 由构建时 `-ldflags -X main.version=<版本>` 注入，默认值 `0.1.0`；`drivers` 为已注册驱动名，按字母序排列。
+`version` 由构建时 `-ldflags -X main.version=<版本>` 注入，默认值 `0.1.0`；`protocolVersion` 为线路协议版本；`drivers` 为已注册驱动名，按字母序排列。
 
 ## WebSocket 连接
 
@@ -39,12 +39,13 @@
 | 方法 | params | result | 说明 |
 | --- | --- | --- | --- |
 | `ping` | 无 | `{"pong":true}` | 探活 |
-| `info` | 无 | `{"version":"...","drivers":[...]}` | 与 `/api/info` 同源的服务端信息 |
+| `info` | 无 | `{"version":"...","protocolVersion":"1","drivers":[...]}` | 与 `/api/info` 同源的服务端信息 |
+| `drivers.describe` | 无 | `{"drivers":[{"name":"http","label":"HTTP/HTTPS","config":[...],"supportsProxy":true}]}` | 返回各驱动 config 字段描述，供外部客户端自动发现配置契约 |
 | `session.create` | `{"driver":"http","config":{...}}` | `{"sessionId":"http-1"}` | 创建会话，`config` 结构见驱动开发指南 |
 | `session.send` | `{"sessionId":"http-1","data":{...}}` | `{"sent":true}` | 提交一次交互，`data` 由驱动解释 |
 | `session.close` | `{"sessionId":"http-1"}` | `{"closed":true}` | 主动关闭并回收会话 |
 
-未知方法返回 `{"ok":false,"error":"unknown method: <method>"}`。
+未知方法返回 `{"ok":false,"error":"unknown method: <method>"}`。方法由 `Gateway.handlers` 注册表按方法名分派，新增方法只需在注册表追加一项。
 
 ## 会话事件推送
 
@@ -73,4 +74,4 @@
 - 前端在 WS 断开后每 1.5s 重连一次；断线时清空运行时会话与流数据，不恢复旧会话（浏览器本地保存的设置与凭据按约定保留）。
 - 驱动侧的超时各不相同：HTTP 默认 30s、TCP 默认 5s，HTTP / TCP / UDP 的 `timeoutMs` 与 WS 的 `heartbeatMs` 上限均为 1 小时。
 
-`cmd/e2etest` 提供了一条基于同一协议栈的最小冒烟测试（ping → info → 创建 HTTP 会话 → 请求 `/api/info` → 等待事件），目标地址当前写死为 `ws://127.0.0.1:8421/ws`。
+`cmd/e2etest` 提供了一条基于同一协议栈的最小冒烟测试（ping → info → 创建 HTTP 会话 → 请求 `/api/info` → 等待事件），默认连接 `ws://127.0.0.1:8421/ws`，可用 `-url` 指定其他地址，HTTP 闭环目标从 WS 地址推导。
