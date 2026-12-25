@@ -16,6 +16,9 @@ import (
 
 type Driver struct{}
 
+// dialer 声明为包级变量便于单测注入慢 DNS 解析场景；net.Dialer 可并发复用。
+var dialer = &net.Dialer{}
+
 func New() *Driver             { return &Driver{} }
 func (d *Driver) Name() string { return "udp" }
 
@@ -50,7 +53,11 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	if err := driverutil.ValidateTimeoutMs(p.TimeoutMs); err != nil {
 		return err
 	}
-	c, err := (&net.Dialer{}).DialContext(ctx, "udp", net.JoinHostPort(p.Host, strconv.Itoa(p.Port)))
+	// UDP 拨号包含 DNS 解析；用 timeoutMs 收紧 dialCtx，避免慢解析
+	// 一直挂到网关 120s ctx 上限，而响应等待仍由下面的 socket deadline 控制。
+	dialCtx, cancel := context.WithTimeout(ctx, timeout(p.TimeoutMs))
+	defer cancel()
+	c, err := dialer.DialContext(dialCtx, "udp", net.JoinHostPort(p.Host, strconv.Itoa(p.Port)))
 	if err != nil {
 		s.emitResult("error", err.Error())
 		return nil

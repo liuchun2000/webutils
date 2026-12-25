@@ -91,7 +91,7 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 - **被动断开**：SSH 远端退出或网络中断、WebSocket 远端关闭或心跳写失败、MQTT 断线（未开启自动重连）时，驱动上报一次 `close` 事件，会话管理器回收会话（后台资源一并释放），前端按钮复位为「连接」并在输出区 / 消息区顶部的状态条标注断开时间与原因；用户主动点「断开」不产生这条说明。MQTT 开启自动重连时不上报 `close`，改用链路事件 `{"linkState":"down"|"up"}` 只驱动状态条，会话与按钮保持。
 - **前端重连**：WS 断开后前端每 1.5s 重连一次；断线时清空会话、流数据、帧记录、MQTT 消息以及最后一次 HTTP 响应（以上均为运行时内存状态，`localStorage` 里的用户设置与密码按约定保留），仅保留事件日志；重连不会恢复旧会话。切换驱动、主动断开或代理配置变更时，同样会清理对应会话的运行时状态。注意这是浏览器与本地服务之间的 WS 断开；驱动侧的被动断开见上一条（MQTT 未开自动重连时会保留已收消息）。
 - **HTTP 驱动**：每个会话持有独立 CookieJar，一次会话内自动携带 Cookie（会话惰性创建并常驻）；不跟随 3xx 重定向，原样返回给用户查看（响应面板显示最终 URL）；Headers 中的 `Host` 用于覆盖请求主机；响应体超过 4MB 截断并带 `truncated` 提示；默认超时 30s，RPC 请求可带 `timeoutMs` 覆盖，最大 1 小时。
-- **请求超时范围**：HTTP、TCP、UDP 的 `timeoutMs` 最大为 1 小时；WebSocket 心跳 `heartbeatMs` 最大为 1 小时，设为 0 或负数可关闭心跳。
+- **请求超时范围**：HTTP、TCP、UDP 的 `timeoutMs` 最大为 1 小时；UDP 的 `timeoutMs` 同时约束 DNS 解析/拨号与响应等待（默认 3s）；WebSocket 心跳 `heartbeatMs` 最大为 1 小时，设为 0 或负数可关闭心跳。
 - **MQTT 驱动**：`keepAlive` 默认 60s（上限 3600s）；`cleanStart`（3.1/3.1.1 对应 CleanSession）、`keepAlive`、`sessionExpiryInterval`（仅 5.0，0 表示连接关闭即结束会话，4294967295 表示永不过期）、`autoReconnect` 均可通过 RPC 配置并在界面调整（`autoReconnect` 未传时 3.1/3.1.1 视为 `false`、5.0 视为 `true`）；界面还暴露 Broker、协议版本、Client ID、账号密码、跳过 TLS 校验与遗嘱消息。5.0 的 autopaho 没有关闭重连的开关，`autoReconnect:false` 由驱动用 `close` 语义等效实现——上报断开并取消连接 ctx，后台重连随主循环退出；服务端主动 DISCONNECT 走 `OnServerDisconnect`，同样纳入判定。
 - **保留条数**：事件日志 500 条，WebSocket 收发帧与 MQTT 消息各 1000 条，超出后丢最旧的。
 

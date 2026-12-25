@@ -75,6 +75,6 @@
 - 单个 WS 帧读上限 32MB；每次 RPC 调用的服务端 ctx 上限为 120s，HTTP/TCP 请求带 `timeoutMs` 时由驱动派生独立 ctx，最长可到 1 小时。
 - 服务端每 54s 发送一次 WebSocket Ping，60s 未收到 Pong 则判定连接失效。
 - 前端在 WS 断开后每 1.5s 重连一次；断线时清空运行时会话与流数据，不恢复旧会话（浏览器本地保存的设置与凭据按约定保留）。
-- 驱动侧的超时各不相同：HTTP 默认 30s、TCP 默认 5s，HTTP / TCP / UDP 的 `timeoutMs` 与 WS 的 `heartbeatMs` 上限均为 1 小时。
+- 驱动侧的超时各不相同：HTTP 默认 30s、TCP 默认 5s，HTTP / TCP / UDP 的 `timeoutMs` 与 WS 的 `heartbeatMs` 上限均为 1 小时；UDP 的 `timeoutMs` 同时约束 DNS 解析/拨号与响应等待。
 
 `cmd/e2etest` 提供了一条基于同一协议栈的最小冒烟测试（ping → info → 创建 HTTP 会话 → 请求 `/api/info` → 等待事件），默认连接 `ws://127.0.0.1:8421/ws`，可用 `-url` 指定其他地址，HTTP 闭环目标从 WS 地址推导。
