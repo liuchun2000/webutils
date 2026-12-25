@@ -37,6 +37,18 @@ HTTP、WebSocket、SSH、TCP、MQTT 的面板均提供可选代理配置（`mqtt
 
 各协议面板会在当前浏览器本地记住上次使用的参数，切换协议或刷新页面后自动回填。SSH 密码按 `host:port:username` 单独记忆（连接成功时保存，切换目标或从历史连接选择时自动回填），MQTT 密码、各协议面板的代理账号密码（HTTP/WS/TCP/SSH/MQTT）、SSH 命令历史和 SSH 连接历史保存在浏览器 `localStorage`，以明文存储。命令历史最多保留 1000 条，按主机、端口和用户名分组，可搜索、单条运行或删除、多选删除以及删除整个目标；运行一次只执行一条命令，执行前需确认，当前连接目标与命令归属不一致时禁止运行。连接历史只在 SSH 完整连接成功后保存 `{主机, 端口, 用户名}`、认证方式、主机指纹与代理配置（不含密码与私钥），最多保留 50 条，可按主机、用户名、端口或备注搜索、选择回填、单条删除或清空；可在历史条目中单独填写用途备注，该备注不参与连接配置，重复连接时保留。命令只在回车时从终端屏幕读取并记录，断开时未提交的输入不保存；无法可靠识别命令行时会跳过。请勿在命令或连接历史中保存不希望留在本机浏览器的数据。HTTP Headers 和 Body 不会持久化。顶部「清除已保存凭据」会一键清除按目标记忆的 SSH 密码、MQTT 密码与各协议代理密码；SSH 主机指纹信任库保存在本地服务 `~/.webutils/ssh_known_hosts.json`（按 `host:port` 索引，不含账号密码），浏览器、CLI 与 RPC 客户端共享，清除站点数据不受影响；`ssh.knownHosts` RPC 可只读查询。旧版存于浏览器 `localStorage` 的指纹会在对应目标首次连接时自动迁移到后端。SSH 与 MQTT 连接成功后可折叠或重新展开连接参数。HTTP 会话失效时，请求会自动新建会话并重试一次；新会话不保留旧会话的 Cookie。界面日志会隐藏内部会话 ID。
 
+## 下载安装
+
+正式版本见 [GitHub Releases](https://github.com/liuchun2000/webutils/releases)。每个版本提供 6 个平台的归档包与 `checksums.txt`：
+
+| 平台 | 架构 | 归档格式 |
+| --- | --- | --- |
+| Linux | amd64 / arm64 | `.tar.gz` |
+| macOS | amd64 / arm64 | `.tar.gz` |
+| Windows | amd64 / arm64 | `.zip` |
+
+解压后直接运行 `webutils`（Windows 为 `webutils.exe`），无需额外依赖；可用 `shasum -a 256 -c checksums.txt` 校验下载文件。构建与发布流程见[贡献指南](CONTRIBUTING.md#发布流程)。
+
 ## 快速开始
 
 从源码构建需 Go 1.27.5+（版本见 `.go-version` 与 `go.mod`）与 Node 20+。

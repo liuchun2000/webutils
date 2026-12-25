@@ -1,4 +1,5 @@
 bin/
+dist/
 # 编译产物
 /webutils
 coverage.out

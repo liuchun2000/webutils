@@ -1,0 +1,54 @@
+# GoReleaser v2 配置：与 CI 的六平台矩阵一致，发布内嵌前端的单文件二进制。
+version: 2
+project_name: webutils
+
+before:
+  hooks:
+    # assets_embed.go 内嵌 web/dist，先执行现有 Makefile 目标产出前端资源。
+    - make web
+
+builds:
+  - id: webutils
+    main: ./cmd/webutils
+    binary: webutils
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    # 与 Makefile 一致，仅覆盖 main.version；Windows 的 .exe 后缀由 GoReleaser 追加。
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+
+archives:
+  - id: webutils
+    formats: ["tar.gz"]
+    format_overrides:
+      - goos: windows
+        formats: ["zip"]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE
+      - CHANGELOG.md
+      - SECURITY.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  # git 模式不依赖 GitHub compare API，首次打 tag 时也能生成发布说明。
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "^ci:"
+      - "^Merge pull request"
+
+release:
+  github:
+    owner: liuchun2000
+    name: webutils
+  prerelease: auto

@@ -32,6 +32,15 @@ CI（`.github/workflows/ci.yml`）在 push 与 PR 时执行：
 
 测试与 lint 依赖直接在 `web/package.json` 的 `devDependencies` 与 `web/package-lock.json` 中维护，本文件只说明运行方式。
 
+## 发布流程
+
+版本号遵循语义化版本，与 `cmd/webutils/main.go` 的默认 `version` 和 `Makefile` 的 `VERSION` 保持一致。
+
+1. 更新 `CHANGELOG.md`，将本版本条目从「未发布」移到对应版本号下。
+2. 本地预检发布配置与产物：`goreleaser release --snapshot --clean --skip=publish`（需 Go 1.27.5+ 与 Node 20+，产物输出到 `dist/`）。
+3. 在 `main` 上打标签并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`。
+4. 标签推送会触发 `.github/workflows/release.yml`：校验后端与前端后由 GoReleaser（配置见 `.goreleaser.yaml`）构建前端、六平台二进制、归档与 `checksums.txt`，并创建 GitHub Release；带 `-rc` 等后缀的标签自动标记为预发布。
+
 ## 代码约定
 
 - **优先级**：正确性 > 安全性 > 保持现有架构一致性 > 最小修改 > 可维护性 > 性能优化。
