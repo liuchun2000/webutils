@@ -46,17 +46,17 @@ type Driver interface {
 }
 ```
 
-`type` 取值：`open`、`message`、`error`、`close`；`direction` 为 `out` / `in` / `none`（可省略）。`data` 的具体结构由各驱动自定义，前端据此渲染。
+`type` 取值：`open`、`message`、`frame`、`error`、`close`（与 `internal/session/session.go` 的 `Event*` 常量一致）；`direction` 为 `out` / `in` / `none`（可省略）。`data` 的具体结构由各驱动自定义，前端据此渲染。
 
 ### 现有驱动速查
 
 | 驱动 | config 要点 | send 要点 | event.data 要点 |
 | --- | --- | --- | --- |
-| `http` | `proxy` | `method`、`url`、`headers`、`body`、`timeoutMs` | `Response`：`status`、`statusText`、`headers`、`body`、`durationMs`、`finalUrl` |
+| `http` | `proxy` | `method`、`url`、`headers`（`Host` 用于覆盖请求主机）、`body`、`timeoutMs` | `Response`：`status`、`statusText`、`headers`、`body`、`durationMs`、`finalUrl`、`truncated` |
 | `tcp` | `proxy` | `host`、`port`、`timeoutMs` | `connected`、`message` |
 | `udp` | 不使用 | `host`、`port`、`payload`、`timeoutMs` | `status`（`response`/`closed`/`inconclusive`/`error`）、`message`、`payload` |
 | `ws` | `url`、`mode`、`headers`、`heartbeatMs`、`heartbeatMessage`、`heartbeatResponse`、`showHeartbeat`、`proxy` | `message` | `message`、`binary`、`heartbeat`、`frame` 事件记录收发帧 |
-| `ssh` | `host`、`port`、`username`、`password`、`hostKeyFingerprint`、`proxy`（兼容旧扁平 `proxy*` 字段） | `type`（`resize` 时带 `cols`/`rows`）、`input` | `text` |
+| `ssh` | `host`、`port`、`username`、`password`、`hostKeyFingerprint`、`proxy`（支持扁平 `proxy*` 字段） | `type`（`resize` 时带 `cols`/`rows`）、`input` | `text` |
 | `mqtt` | `url`、`version`、`clientId`、`username`、`password`、`cleanStart`、`keepAlive`、`sessionExpiryInterval`（仅 5.0）、`skipTlsVerify`、`autoReconnect`、遗嘱字段、`proxy` | `action`（`subscribe`/`unsubscribe`/`publish`）、`topic`、`payload`、`subscribeQos`、`publishQos`、`retain` | `action`、`topic`、`payload`、`qos`、`retain`、`connected`、`linkState` |
 
 代理配置统一使用 `netproxy.Config`（`internal/netproxy/netproxy.go`）：`type`（空/`direct`/`socks5`/`socks5h`/`http`/`https`）、`host`、`port`、`username`、`password`，在驱动 config 中以 `proxy` 字段嵌入。UDP 固定直连，不支持代理。

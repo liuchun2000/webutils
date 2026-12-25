@@ -61,6 +61,8 @@ export interface HttpResponseData {
   headers: Record<string, string>
   body: string
   durationMs: number
+  finalUrl?: string
+  truncated?: boolean
 }
 
 // 事件处理涉及的 zustand 状态切片，与具体事件源解耦，便于单测。

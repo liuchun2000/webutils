@@ -1,6 +1,7 @@
 package httpdriver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -117,5 +118,102 @@ func TestSendRequestTimeoutIgnoresParentDeadline(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no error event")
+	}
+}
+
+func TestResponseTruncationFlag(t *testing.T) {
+	tests := []struct {
+		name      string
+		size      int
+		truncated bool
+	}{
+		{name: "exact limit", size: maxResponseBytes, truncated: false},
+		{name: "over limit", size: maxResponseBytes + 1024, truncated: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			payload := bytes.Repeat([]byte("x"), tt.size)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(payload)
+			}))
+			defer srv.Close()
+
+			events := make(chan session.Event, 4)
+			s, err := New().Open(context.Background(), "http-trunc", json.RawMessage(`{}`), func(e session.Event) {
+				events <- e
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := json.Marshal(Request{URL: srv.URL})
+			if err := s.Send(context.Background(), body); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case e := <-events:
+				var resp Response
+				if err := json.Unmarshal(e.Data, &resp); err != nil {
+					t.Fatal(err)
+				}
+				if resp.Truncated != tt.truncated {
+					t.Fatalf("truncated = %v, want %v", resp.Truncated, tt.truncated)
+				}
+				if len(resp.Body) != maxResponseBytes {
+					t.Fatalf("body length = %d, want %d", len(resp.Body), maxResponseBytes)
+				}
+				if resp.FinalURL != srv.URL {
+					t.Fatalf("finalUrl = %q, want %q", resp.FinalURL, srv.URL)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no response event")
+			}
+		})
+	}
+}
+
+func TestCustomHostHeader(t *testing.T) {
+	gotHost := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost <- r.Host
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	events := make(chan session.Event, 4)
+	s, err := New().Open(context.Background(), "http-host", json.RawMessage(`{}`), func(e session.Event) {
+		events <- e
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(Request{
+		URL:     srv.URL,
+		Headers: map[string]string{"Host": "example.test:8443", "X-Trace": "1"},
+	})
+	if err := s.Send(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-events:
+		if e.Type != session.EventMessage {
+			t.Fatalf("got %s event, want message", e.Type)
+		}
+		var resp Response
+		if err := json.Unmarshal(e.Data, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if _, leaked := resp.Headers["Host"]; leaked {
+			t.Fatalf("Host must not be sent as a regular header: %v", resp.Headers)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no response event")
+	}
+	select {
+	case host := <-gotHost:
+		if host != "example.test:8443" {
+			t.Fatalf("server Host = %q, want %q", host, "example.test:8443")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server did not receive request")
 	}
 }

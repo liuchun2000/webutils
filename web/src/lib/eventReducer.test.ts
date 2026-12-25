@@ -31,7 +31,10 @@ function setup(activeDriver = 'ws') {
 describe('reduceSessionEvent', () => {
   it('records HTTP response and error events', () => {
     const { apply, mk } = setup('http')
-    const resp = { status: 200, statusText: 'OK', headers: {}, body: 'hi', durationMs: 3 }
+    const resp = {
+      status: 200, statusText: 'OK', headers: {}, body: 'hi', durationMs: 3,
+      finalUrl: 'https://example.com/redirected', truncated: true,
+    }
     const s1 = apply(mk('http', 'message', 'http-1', resp))
     expect(s1.lastResponse).toEqual(resp)
     expect(s1.logs.at(-1)?.text).toBe('HTTP 响应')

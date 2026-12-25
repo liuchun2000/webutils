@@ -23,7 +23,10 @@ import (
 
 type Driver struct{}
 
-const defaultTimeout = 30 * time.Second
+const (
+	defaultTimeout   = 30 * time.Second
+	maxResponseBytes = 4 << 20
+)
 
 func New() *Driver { return &Driver{} }
 
@@ -63,6 +66,7 @@ type Response struct {
 	Body       string            `json:"body"`
 	DurationMs int64             `json:"durationMs"`
 	FinalURL   string            `json:"finalUrl"`
+	Truncated  bool              `json:"truncated"`
 }
 
 func (d *Driver) Open(_ context.Context, id string, raw json.RawMessage, emit session.EventHandler) (session.Session, error) {
@@ -131,6 +135,11 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		return nil
 	}
 	for k, v := range req.Headers {
+		// Go 的 http.Request 将 Host 单独存放，Header.Set("Host") 会被忽略。
+		if strings.EqualFold(k, "Host") {
+			httpReq.Host = v
+			continue
+		}
 		httpReq.Header.Set(k, v)
 	}
 	if httpReq.Header.Get("User-Agent") == "" {
@@ -148,7 +157,12 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		return nil
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20)) // 截断 4MB，防大响应撑爆前端
+	// 多读 1 字节用于判断是否存在超出上限的内容，避免静默截断被误认为完整响应。
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	truncated := len(body) > maxResponseBytes
+	if truncated {
+		body = body[:maxResponseBytes]
+	}
 	duration := time.Since(start).Milliseconds()
 
 	headers := make(map[string]string, len(resp.Header))
@@ -166,6 +180,7 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 			Body:       string(body),
 			DurationMs: duration,
 			FinalURL:   resp.Request.URL.String(),
+			Truncated:  truncated,
 		}),
 	})
 	return nil
