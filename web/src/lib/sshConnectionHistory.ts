@@ -1,4 +1,5 @@
 import type { ProxyConfig } from './proxy'
+import type { SshAuthMethod } from './sshAuthConfig'
 import { sshTarget } from './sshHistory'
 
 export interface SshConnectionRecord {
@@ -6,6 +7,8 @@ export interface SshConnectionRecord {
   host: string
   port: number
   username: string
+  /** 认证方式；旧记录缺省按 password 处理，私钥与口令从不写入历史 */
+  authMethod?: SshAuthMethod
   hostKeyFingerprint: string
   proxy?: ProxyConfig
   /** 用户在历史连接条目中填写的用途备注，不参与连接配置 */

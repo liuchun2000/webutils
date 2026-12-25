@@ -59,4 +59,28 @@ describe('sshConnectionHistory', () => {
     saveSshConnectionHistory(second)
     expect(localStorage.getItem('webutils.ssh.connectionHistory')).not.toContain('proxypass')
   })
+
+  it('records authMethod without persisting private keys', () => {
+    const records = upsertSshConnection([], {
+      host: '10.0.0.1', port: 22, username: 'root', authMethod: 'privateKey',
+      hostKeyFingerprint: 'SHA256:AAA',
+    })
+    expect(records[0].authMethod).toBe('privateKey')
+    saveSshConnectionHistory(records)
+    const reloaded = loadSshConnectionHistory()
+    expect(reloaded[0].authMethod).toBe('privateKey')
+    expect(reloaded[0]).not.toHaveProperty('privateKey')
+  })
+
+  it('treats legacy records without authMethod as password mode', () => {
+    localStorage.setItem('webutils.ssh.connectionHistory', JSON.stringify({
+      version: 1,
+      records: [{
+        id: '1', host: '10.0.0.1', port: 22, username: 'root',
+        hostKeyFingerprint: 'SHA256:AAA',
+        note: '', createdAt: '2026-01-01', lastConnectedAt: '2026-01-02', connectCount: 1,
+      }],
+    }))
+    expect(loadSshConnectionHistory()[0].authMethod).toBeUndefined()
+  })
 })

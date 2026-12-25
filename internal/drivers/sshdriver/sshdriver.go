@@ -28,7 +28,10 @@ func (d *Driver) Describe() session.Description {
 			{Name: "host", Type: "string", Required: true},
 			{Name: "port", Type: "number", Required: true, Default: 22},
 			{Name: "username", Type: "string", Required: true},
-			{Name: "password", Type: "string", Required: true},
+			{Name: "authMethod", Type: "string", Enum: []string{"password", "privateKey", "agent"}, Default: "password"},
+			{Name: "password", Type: "string"},
+			{Name: "privateKey", Type: "string"},
+			{Name: "privateKeyPassphrase", Type: "string"},
 			{Name: "hostKeyFingerprint", Type: "string"},
 			session.ProxyConfigFields(),
 			{Name: "proxyType", Type: "string", Enum: []string{"", "direct", "socks5", "socks5h", "http", "https"}},
@@ -46,12 +49,15 @@ func (d *Driver) Describe() session.Description {
 var dialTimeout = netproxy.DefaultDialTimeout
 
 type Config struct {
-	Host               string          `json:"host"`
-	Port               int             `json:"port"`
-	Username           string          `json:"username"`
-	Password           string          `json:"password"`
-	HostKeyFingerprint string          `json:"hostKeyFingerprint"`
-	Proxy              netproxy.Config `json:"proxy"`
+	Host                 string          `json:"host"`
+	Port                 int             `json:"port"`
+	Username             string          `json:"username"`
+	AuthMethod           string          `json:"authMethod"` // password（缺省）、privateKey 或 agent
+	Password             string          `json:"password"`
+	PrivateKey           string          `json:"privateKey"`
+	PrivateKeyPassphrase string          `json:"privateKeyPassphrase"`
+	HostKeyFingerprint   string          `json:"hostKeyFingerprint"`
+	Proxy                netproxy.Config `json:"proxy"`
 	// 扁平代理字段与嵌套 proxy 等价；proxy 字段非空时优先使用嵌套配置。
 	ProxyType     string `json:"proxyType"`
 	ProxyHost     string `json:"proxyHost"`
@@ -82,9 +88,15 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, err
 	}
-	if cfg.Host == "" || cfg.Username == "" || cfg.Password == "" || cfg.Port < 1 || cfg.Port > 65535 {
-		return nil, fmt.Errorf("host, port, username and password are required")
+	if cfg.Host == "" || cfg.Username == "" || cfg.Port < 1 || cfg.Port > 65535 {
+		return nil, fmt.Errorf("host, port and username are required")
 	}
+	// 认证参数在拨号前校验，密码为空等配置错误无需等待代理/主机连接超时。
+	auth, closeAuth, err := buildAuth(cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer closeAuth()
 	target := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	proxyCfg := cfg.proxyConfig()
 	if err := proxyCfg.Validate(); err != nil {
@@ -98,7 +110,7 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	sshConn, chans, reqs, err := ssh.NewClientConn(conn, target, &ssh.ClientConfig{User: cfg.Username, Auth: []ssh.AuthMethod{ssh.Password(cfg.Password)}, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+	sshConn, chans, reqs, err := ssh.NewClientConn(conn, target, &ssh.ClientConfig{User: cfg.Username, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 		return VerifyHostKey(cfg.Host, cfg.Port, cfg.HostKeyFingerprint, key)
 	}, Timeout: 10 * time.Second})
 	if err != nil {
