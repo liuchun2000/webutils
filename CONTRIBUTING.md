@@ -2,6 +2,8 @@
 
 ## 开发与验证
 
+构建要求：Go 1.27.5+（版本见 `.go-version` 与 `go.mod`）、Node 20+。
+
 ```bash
 make web                       # 构建前端（需 Node 20+，npm ci && npm run build）
 make run                       # 本地运行后端（go run ./cmd/webutils -open）

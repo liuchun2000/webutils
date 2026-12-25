@@ -13,7 +13,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: .go-version
 
       - name: Check formatting
         run: test -z "$(gofmt -l .)"
