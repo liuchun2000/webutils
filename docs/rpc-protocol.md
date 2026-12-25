@@ -69,7 +69,7 @@
 
 ## 限制与超时
 
-- 单个 WS 帧读上限 32MB；每次 RPC 调用的服务端处理上限为 120s。
+- 单个 WS 帧读上限 32MB；每次 RPC 调用的服务端 ctx 上限为 120s，HTTP/TCP 请求带 `timeoutMs` 时由驱动派生独立 ctx，最长可到 1 小时。
 - 服务端每 54s 发送一次 WebSocket Ping，60s 未收到 Pong 则判定连接失效。
 - 前端在 WS 断开后每 1.5s 重连一次；断线时清空运行时会话与流数据，不恢复旧会话（浏览器本地保存的设置与凭据按约定保留）。
 - 驱动侧的超时各不相同：HTTP 默认 30s、TCP 默认 5s，HTTP / TCP / UDP 的 `timeoutMs` 与 WS 的 `heartbeatMs` 上限均为 1 小时。
