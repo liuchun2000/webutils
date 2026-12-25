@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -76,8 +77,15 @@ func TestSendReportsClosedPort(t *testing.T) {
 	if err := json.Unmarshal(got.Data, &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Status != "closed" {
-		t.Fatalf("expected status=closed for unreachable port, got status=%q message=%q", result.Status, result.Message)
+	// Winsock 不向已连接 UDP socket 透传 ICMP port-unreachable（Go 标准库未开启
+	// SIO_UDP_CONNRESET），因此 Windows 上只能判定为 inconclusive；其余平台内核
+	// 会透传 ECONNREFUSED，得到 closed。
+	want := "closed"
+	if runtime.GOOS == "windows" {
+		want = "inconclusive"
+	}
+	if result.Status != want {
+		t.Fatalf("expected status=%s for unreachable port, got status=%q message=%q", want, result.Status, result.Message)
 	}
 }
 

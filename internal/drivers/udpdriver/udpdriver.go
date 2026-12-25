@@ -87,7 +87,8 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 }
 
 // isPortUnreachable 判断错误是否由 ICMP port-unreachable 引起。
-// Linux/macOS 上已连接 UDP socket 的 Read 会返回 ECONNREFUSED（可能包在 *net.OpError / *os.SyscallError 中）。
+// Linux/macOS 上已连接 UDP socket 的 Read 会返回 ECONNREFUSED（可能包在 *net.OpError / *os.SyscallError 中）；
+// Windows 的 Winsock 默认不透传该 ICMP 错误，因此 Read 仅会超时并归为 inconclusive。
 func isPortUnreachable(err error) bool {
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return true
