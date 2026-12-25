@@ -280,7 +280,7 @@ export const reduceFrameAndStreamEvent: DriverEventHandlers = {
         }].slice(-MAX_MESSAGES),
       }
     }
-    const text = d.text ?? d.message ?? d.payload ?? (e.type === 'open' ? '会话已建立' : '')
+    const text = d.binary ? `base64: ${d.base64 ?? ''}` : d.text ?? d.message ?? d.payload ?? (e.type === 'open' ? '会话已建立' : '')
     if (e.type !== 'frame' && text) {
       next = {
         ...next,

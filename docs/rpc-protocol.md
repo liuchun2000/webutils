@@ -68,6 +68,7 @@
 - **被动断开**：驱动检测到远端退出或链路中断时上报一次 `close`，`Manager` 先转发事件再回收会话。MQTT 开启自动重连时不上报 `close`，改以 `{"linkState":"down"|"up"}` 的 `message` 事件驱动状态条，会话与按钮保持；驱动在重连成功后重新下发该会话已订阅的主题。
 - **早到事件**：驱动在 `Open` 返回前发出的事件由 `Manager` 暂存，在 `open` 事件之后按序转发。
 - **SSH 主机密钥**：`config.hostKeyFingerprint` 非空时严格比对，通过后登记到共享信任库；为空时按 TOFU 自动记住首次指纹，变更时返回 `SSH 主机指纹已变更；此前信任：<旧指纹>；当前指纹：<新指纹>` 并拒绝连接，显式传入新指纹可完成更新。
+- **WS 帧类型**：`session.send` 的 `data` 默认 `{"message":"..."}` 发送文本帧；`{"binary":true,"base64":"..."}` 发送二进制帧（`base64` 为标准 Base64，可为空帧）。二进制帧的 `frame` 与 `message` 事件（`out`/`in`）均带 `binary:true`、`base64` 与 `bytes`（仅 `frame`），前端按 `base64: ...` 展示。
 
 ## 限制与超时
 

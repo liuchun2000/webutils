@@ -55,7 +55,7 @@ type Driver interface {
 | `http` | `proxy` | `method`、`url`、`headers`（`Host` 用于覆盖请求主机）、`body`、`timeoutMs` | `Response`：`status`、`statusText`、`headers`、`body`、`durationMs`、`finalUrl`、`truncated` |
 | `tcp` | `proxy` | `host`、`port`、`timeoutMs` | `connected`、`message` |
 | `udp` | 不使用 | `host`、`port`、`payload`、`timeoutMs` | `status`（`response`/`closed`/`inconclusive`/`error`）、`message`、`payload` |
-| `ws` | `url`、`mode`、`headers`、`heartbeatMs`、`heartbeatMessage`、`heartbeatResponse`、`showHeartbeat`、`proxy` | `message` | `message`、`binary`、`heartbeat`、`frame` 事件记录收发帧 |
+| `ws` | `url`、`mode`、`headers`、`heartbeatMs`、`heartbeatMessage`、`heartbeatResponse`、`showHeartbeat`、`proxy` | `message`（文本帧），或 `binary:true` + `base64`（二进制帧） | `message`、`binary`、`heartbeat`、`base64`（二进制时）、`frame` 事件记录收发帧 |
 | `ssh` | `host`、`port`、`username`、`authMethod`（`password`（缺省）/ `privateKey` / `agent`）、`password`、`privateKey`、`privateKeyPassphrase`、`hostKeyFingerprint`、`proxy`（支持扁平 `proxy*` 字段） | `type`（`resize` 时带 `cols`/`rows`）、`input` | `text` |
 | `mqtt` | `url`、`version`、`clientId`、`username`、`password`、`cleanStart`、`keepAlive`、`sessionExpiryInterval`（仅 5.0）、`skipTlsVerify`、`autoReconnect`、遗嘱字段、`proxy` | `action`（`subscribe`/`unsubscribe`/`publish`）、`topic`、`payload`、`subscribeQos`、`publishQos`、`retain` | `action`、`topic`、`payload`、`qos`、`retain`、`connected`、`linkState` |
 

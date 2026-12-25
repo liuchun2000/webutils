@@ -44,23 +44,48 @@ func TestHeartbeatEchoIsHiddenWhenDisabled(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	var events []session.Event
-	var mu sync.Mutex
+	events := make(chan session.Event, 64)
 	config, _ := json.Marshal(Config{URL: "ws" + strings.TrimPrefix(server.URL, "http"), Mode: "shell", HeartbeatMs: 10, HeartbeatMessage: "ping", HeartbeatResponse: "pong", ShowHeartbeat: true})
-	s, err := New().Open(context.Background(), "ws-test", config, func(e session.Event) { mu.Lock(); events = append(events, e); mu.Unlock() })
+	s, err := New().Open(context.Background(), "ws-test", config, func(e session.Event) { events <- e })
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	time.Sleep(80 * time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(events) == 0 {
-		t.Fatal("heartbeat frames were not recorded")
+
+	// 等待一次完整的心跳往返帧，不依赖固定等待时间。
+	var outFrame, inFrame bool
+	deadline := time.After(2 * time.Second)
+	for !outFrame || !inFrame {
+		select {
+		case e := <-events:
+			if e.Type != session.EventFrame {
+				t.Fatalf("heartbeat traffic leaked into terminal output: %+v", e)
+			}
+			if e.Direction == "out" {
+				outFrame = true
+			} else if e.Direction == "in" {
+				var d map[string]any
+				if err := json.Unmarshal(e.Data, &d); err != nil {
+					t.Fatal(err)
+				}
+				if d["heartbeat"] != true {
+					t.Fatalf("heartbeat response frame not marked as heartbeat: %v", d)
+				}
+				inFrame = true
+			}
+		case <-deadline:
+			t.Fatalf("heartbeat round-trip frames not recorded (out=%v, in=%v)", outFrame, inFrame)
+		}
 	}
-	for _, event := range events {
-		if event.Type != "frame" {
-			t.Fatalf("heartbeat traffic leaked into terminal output: %+v", event)
+	// 入站心跳帧已处理完毕；若有业务消息泄漏，此时已在通道中。
+	for {
+		select {
+		case e := <-events:
+			if e.Type != session.EventFrame {
+				t.Fatalf("heartbeat traffic leaked into terminal output: %+v", e)
+			}
+		default:
+			return
 		}
 	}
 }
@@ -308,6 +333,140 @@ loop:
 	}
 	if messageIndexes[0] >= firstHeartbeatFrame {
 		t.Fatal("business pong was not delivered before the heartbeat response")
+	}
+}
+
+func TestSendBinaryFrame(t *testing.T) {
+	type receivedFrame struct {
+		kind int
+		data []byte
+	}
+	got := make(chan receivedFrame, 4)
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			kind, data, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			got <- receivedFrame{kind: kind, data: data}
+			if err := c.WriteMessage(kind, data); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	events := make(chan session.Event, 16)
+	config, _ := json.Marshal(Config{URL: "ws" + strings.TrimPrefix(server.URL, "http")})
+	s, err := New().Open(context.Background(), "ws-test", config, func(e session.Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	const encoded = "AAEC/w=="
+	if err := s.Send(context.Background(), json.RawMessage(`{"binary":true,"base64":"`+encoded+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case f := <-got:
+		if f.kind != websocket.BinaryMessage || !reflect.DeepEqual(f.data, []byte{0x00, 0x01, 0x02, 0xff}) {
+			t.Fatalf("unexpected binary frame on server: kind=%d data=%v", f.kind, f.data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server did not receive binary frame")
+	}
+	for i := 0; i < 4; i++ {
+		select {
+		case e := <-events:
+			if e.Type != session.EventFrame && e.Type != session.EventMessage {
+				t.Fatalf("unexpected event: %+v", e)
+			}
+			var d map[string]any
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			if d["binary"] != true || d["base64"] != encoded || d["heartbeat"] != false {
+				t.Fatalf("binary event missing base64 or wrong flags: %s %v", e.Type, d)
+			}
+			if e.Type == session.EventFrame && d["bytes"] != float64(4) {
+				t.Fatalf("frame bytes = %v, want 4: %v", d["bytes"], d)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("missing binary events, got %d of 4", i)
+		}
+	}
+
+	// 文本模式保持原行为：不携带 base64 字段，frames 中 binary 为 false。
+	if err := s.Send(context.Background(), json.RawMessage(`{"message":"hi"}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case f := <-got:
+		if f.kind != websocket.TextMessage || string(f.data) != "hi" {
+			t.Fatalf("unexpected text frame on server: kind=%d data=%q", f.kind, f.data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server did not receive text frame")
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case e := <-events:
+			var d map[string]any
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			if d["binary"] != false || d["message"] != "hi" || d["base64"] != nil {
+				t.Fatalf("text event payload changed: %s %v", e.Type, d)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing text events")
+		}
+	}
+}
+
+func TestSendRejectsInvalidBase64(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	received := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+			received <- struct{}{}
+		}
+	}))
+	defer server.Close()
+	events := make(chan session.Event, 8)
+	config, _ := json.Marshal(Config{URL: "ws" + strings.TrimPrefix(server.URL, "http")})
+	s, err := New().Open(context.Background(), "ws-test", config, func(e session.Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if err := s.Send(context.Background(), json.RawMessage(`{"binary":true,"base64":"!!!"}`)); err == nil {
+		t.Fatal("invalid base64 was accepted")
+	}
+	select {
+	case <-received:
+		t.Fatal("invalid base64 produced a frame")
+	case <-time.After(50 * time.Millisecond):
+	}
+	select {
+	case e := <-events:
+		t.Fatalf("invalid base64 emitted an event: %+v", e)
+	default:
 	}
 }
 
