@@ -11,13 +11,34 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
-    # @xterm/xterm 6.0.0 的预压缩 ESM 经 Vite 二次压缩会破坏 InputHandler 闭包（上游 #5800），
-    # 导致 vi 插入模式输出丢失；@xterm/addon-fit 0.11.0 与之配套降级，故一并忽略。
+    # 以下忽略项都是与当前工具链对等依赖（peer dependency）不兼容、或需要成组升级的大版本，
+    # 待配套依赖支持后再逐条放开：
+    # - @xterm/xterm 6.x：6.0.0 的预压缩 ESM 经 Vite 二次压缩会破坏 InputHandler 闭包（上游 #5800），
+    #   导致 vi 插入模式输出丢失；@xterm/addon-fit 0.11.x 与之配套，一并忽略。
+    # - typescript 7.x：typescript-eslint@8.x 的 peer 仅支持 typescript >=4.8.4 <6.1.0。
+    # - vite 8.x：@vitejs/plugin-react@4.x 的 peer 只支持到 vite 7。
+    # - vitest 5.x：与 vite 8 配套的新主版本，随 vite 8 一同暂缓。
+    # - react 19.x / react-dom 19.x / @types/react 19.x / @types/react-dom 19.x：
+    #   React 与 react-dom、类型定义需成组升级并验证测试库兼容性，暂不单独升级。
     ignore:
       - dependency-name: "@xterm/xterm"
         versions: ["6.x"]
       - dependency-name: "@xterm/addon-fit"
         versions: ["0.11.x"]
+      - dependency-name: "typescript"
+        versions: ["7.x"]
+      - dependency-name: "vite"
+        versions: ["8.x"]
+      - dependency-name: "vitest"
+        versions: ["5.x"]
+      - dependency-name: "react"
+        versions: ["19.x"]
+      - dependency-name: "react-dom"
+        versions: ["19.x"]
+      - dependency-name: "@types/react"
+        versions: ["19.x"]
+      - dependency-name: "@types/react-dom"
+        versions: ["19.x"]
 
   - package-ecosystem: github-actions
     directory: /
