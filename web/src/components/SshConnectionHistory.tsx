@@ -56,7 +56,7 @@ export default function SshConnectionHistory({
     />
     {open && <div className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded border border-zinc-300 bg-white shadow-lg">
       <div className="flex items-center justify-between border-b border-zinc-100 px-2 py-1.5 text-[10px] text-zinc-400">
-        <span>仅保存成功连接，密码以明文存储</span>
+        <span>仅保存成功连接，不含密码与私钥</span>
         <button type="button" disabled={records.length === 0} onClick={() => { if (window.confirm('清空全部 SSH 连接历史？命令历史不会受影响。')) onClear() }} className="text-red-700 disabled:text-zinc-300">清空</button>
       </div>
       <div id="ssh-connection-history-list" role="listbox" className="max-h-64 overflow-auto">

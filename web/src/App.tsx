@@ -1,11 +1,13 @@
-import { Suspense, useEffect } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { useApp } from './store'
 import StatusBar from './components/StatusBar'
 import EventLog from './components/EventLog'
 import ResponsePanel from './components/ResponsePanel'
 import { DRIVER_SPECS } from './drivers/registry'
+import { clearSavedCredentials } from './lib/credentialStorage'
 
 export default function App() {
+  const [credentialNotice, setCredentialNotice] = useState('')
   const init = useApp((s) => s.init)
   const response = useApp((s) => s.lastResponse)
   const clearResponse = useApp((s) => s.clearResponse)
@@ -27,6 +29,18 @@ export default function App() {
         <select id="driver" value={activeDriver} onChange={e => setActiveDriver(e.target.value)} className="rounded border border-zinc-300 bg-white px-2 py-1.5 text-sm">
           {drivers.map(driver => <option key={driver} value={driver}>{DRIVER_SPECS[driver]?.label ?? driver.toUpperCase()}</option>)}
         </select>
+        <div className="ml-auto flex items-center gap-2">
+          {credentialNotice && <span className="text-xs text-teal-700">{credentialNotice}</span>}
+          <button
+            onClick={() => {
+              const removed = clearSavedCredentials()
+              setCredentialNotice(removed ? `已清除 ${removed} 项凭据` : '没有已保存的凭据')
+            }}
+            className="text-xs text-zinc-500 hover:text-zinc-800"
+          >
+            清除已保存凭据
+          </button>
+        </div>
       </div>
       <Suspense fallback={<div className="p-4 text-sm text-zinc-500">加载中…</div>}>
         {spec?.layout === 'mqtt' && Console && <main className="flex min-h-0 flex-1 flex-col p-4"><Console /></main>}

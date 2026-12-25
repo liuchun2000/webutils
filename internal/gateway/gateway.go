@@ -96,6 +96,7 @@ func New(m *session.Manager, info ServerInfo) *Gateway {
 		"ping":             g.handlePing,
 		"info":             g.handleInfo,
 		"drivers.describe": g.handleDriversDescribe,
+		"ssh.knownHosts":   g.handleSshKnownHosts,
 		"session.create":   g.handleSessionCreate,
 		"session.send":     g.handleSessionSend,
 		"session.close":    g.handleSessionClose,
@@ -223,6 +224,15 @@ func (g *Gateway) handleInfo(context.Context, string, *request) (json.RawMessage
 
 func (g *Gateway) handleDriversDescribe(context.Context, string, *request) (json.RawMessage, error) {
 	b, _ := json.Marshal(map[string]any{"drivers": g.manager.Describe()})
+	return b, nil
+}
+
+func (g *Gateway) handleSshKnownHosts(context.Context, string, *request) (json.RawMessage, error) {
+	keys := g.manager.KnownHosts("ssh")
+	if keys == nil {
+		keys = map[string]string{}
+	}
+	b, _ := json.Marshal(map[string]any{"keys": keys})
 	return b, nil
 }
 

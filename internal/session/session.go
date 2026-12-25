@@ -44,6 +44,11 @@ type Session interface {
 // EventHandler 由上层（网关）注册，用于接收所有会话事件。
 type EventHandler func(Event)
 
+// KnownHostsReader 是可选接口，由维护主机密钥信任库的驱动实现，供只读查询。
+type KnownHostsReader interface {
+	KnownHosts() map[string]string
+}
+
 // Manager 管理所有活跃会话，并把驱动事件路由给 EventHandler。
 type Manager struct {
 	reg *Registry
@@ -78,6 +83,19 @@ func (m *Manager) Drivers() []string { return m.reg.Names() }
 
 // Describe 返回所有驱动的自描述信息。
 func (m *Manager) Describe() []Description { return m.reg.Describe() }
+
+// KnownHosts 返回指定驱动的主机密钥信任库副本；驱动未实现 KnownHostsReader 时返回 nil。
+func (m *Manager) KnownHosts(driver string) map[string]string {
+	d, err := m.reg.Get(driver)
+	if err != nil {
+		return nil
+	}
+	r, ok := d.(KnownHostsReader)
+	if !ok {
+		return nil
+	}
+	return r.KnownHosts()
+}
 
 // Create 新建会话，ownerConnID 标记创建者（网关连接 ID）。
 func (m *Manager) Create(ctx context.Context, ownerConnID, driverName string, cfg json.RawMessage) (string, error) {

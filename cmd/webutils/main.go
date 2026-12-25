@@ -25,7 +25,6 @@ import (
 	"github.com/liuchun2000/webutils/internal/gateway"
 	"github.com/liuchun2000/webutils/internal/server"
 	"github.com/liuchun2000/webutils/internal/session"
-	"github.com/liuchun2000/webutils/internal/vault"
 )
 
 // version 默认版本号，构建时可由 -ldflags -X 覆盖，供 /api/info 与 WS info 共用。
@@ -49,11 +48,6 @@ func main() {
 	reg.Register(mqttdriver.New())
 	mgr := session.NewManager(reg)
 
-	// 确保数据目录就绪；vault 尚未接入 RPC 与前端，当前不读写凭据。
-	if vp, err := vault.DefaultPath(); err == nil {
-		_, _ = vault.Open(vp)
-	}
-
 	gw := gateway.New(mgr, gateway.ServerInfo{
 		Version: version,
 		Drivers: reg.Names(),
@@ -71,7 +65,6 @@ func main() {
 
 	url := fmt.Sprintf("http://localhost:%d/", *port)
 	log.Printf("webutils serving at %s", url)
-	log.Printf("data dir: %s/.webutils", homeDir())
 
 	if *open {
 		go openBrowser(url)
@@ -87,14 +80,6 @@ func portFromEnvOr(def int) int {
 		}
 	}
 	return def
-}
-
-func homeDir() string {
-	h, err := os.UserHomeDir()
-	if err != nil {
-		return "~"
-	}
-	return h
 }
 
 func openBrowser(url string) {

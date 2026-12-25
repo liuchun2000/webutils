@@ -1,15 +1,15 @@
-// SSH 主机密钥信任库的解析与按目标持久化单测。
+// SSH 主机密钥错误解析与旧浏览器信任库迁移单测。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  findKnownFingerprint,
   knownHostKey,
-  loadKnownHosts,
+  loadLegacyKnownHosts,
   parseHostKeyChallenge,
-  rememberHostKey,
+  takeLegacyKnownHost,
 } from './sshKnownHosts'
 
 const FP_A = 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 const FP_B = 'SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'
+const LEGACY_KEY = 'webutils.ssh.knownHosts'
 
 function memoryStorage(): Storage {
   const data = new Map<string, string>()
@@ -32,44 +32,52 @@ afterEach(() => {
 })
 
 describe('parseHostKeyChallenge', () => {
-  it('解析首次连接错误中的真实指纹', () => {
-    expect(parseHostKeyChallenge(`首次连接请核对并填写 SSH 主机指纹：${FP_A}`))
-      .toEqual({ kind: 'first', actual: FP_A })
+  it('解析信任库指纹变更错误中的旧/新指纹', () => {
+    expect(parseHostKeyChallenge(`SSH 主机指纹已变更；此前信任：${FP_A}；当前指纹：${FP_B}`))
+      .toEqual({ kind: 'changed', expected: FP_A, actual: FP_B })
   })
 
-  it('解析指纹不匹配错误中的真实指纹', () => {
+  it('解析显式指纹不匹配错误中的真实指纹', () => {
     expect(parseHostKeyChallenge(`SSH 主机指纹不匹配；当前指纹：${FP_B}`))
       .toEqual({ kind: 'mismatch', actual: FP_B })
   })
 
   it('非主机密钥错误返回 null', () => {
     expect(parseHostKeyChallenge('ssh: handshake failed: EOF')).toBeNull()
-    expect(parseHostKeyChallenge('首次连接请核对并填写 SSH 主机指纹：无指纹')).toBeNull()
+    expect(parseHostKeyChallenge('SSH 主机指纹不匹配；当前指纹：无指纹')).toBeNull()
   })
 })
 
-describe('known hosts storage', () => {
-  it('按规范化 host:port 隔离记录', () => {
+describe('known host key normalization', () => {
+  it('与后端使用一致的规范化 host:port 键', () => {
     expect(knownHostKey('Example.COM.', 22)).toBe('example.com:22')
-    expect(knownHostKey('[::1]', 2222)).toBe('::1:2222')
-    rememberHostKey('Example.COM.', 22, FP_A)
-    expect(findKnownFingerprint('example.com', 22)).toBe(FP_A)
-    expect(findKnownFingerprint('example.com', 2222)).toBeNull()
-    expect(findKnownFingerprint('other.example.com', 22)).toBeNull()
+    expect(knownHostKey('  EXAMPLE.com  ', 2222)).toBe('example.com:2222')
+    expect(knownHostKey('[2001:DB8::1]', 22)).toBe('[2001:db8::1]:22')
+    expect(knownHostKey('2001:db8::1', 2200)).toBe('[2001:db8::1]:2200')
+  })
+})
+
+describe('legacy localStorage migration', () => {
+  it('按目标取出并移除旧记录，保留其他目标', () => {
+    localStorage.setItem(LEGACY_KEY, JSON.stringify({
+      version: 1,
+      keys: { 'example.com:22': FP_A, '10.0.0.1:22': FP_B },
+    }))
+    expect(takeLegacyKnownHost('Example.COM.', 22)).toBe(FP_A)
+    expect(loadLegacyKnownHosts()).toEqual({ '10.0.0.1:22': FP_B })
+    expect(takeLegacyKnownHost('example.com', 2222)).toBeNull()
   })
 
-  it('显式确认后更新同一目标的指纹', () => {
-    rememberHostKey('10.0.0.1', 22, FP_A)
-    rememberHostKey('10.0.0.1', 22, FP_B)
-    expect(findKnownFingerprint('10.0.0.1', 22)).toBe(FP_B)
-    expect(loadKnownHosts()).toEqual({ '10.0.0.1:22': FP_B })
+  it('移除最后一条旧记录后删除存储键', () => {
+    localStorage.setItem(LEGACY_KEY, JSON.stringify({ version: 1, keys: { 'h:22': FP_A } }))
+    expect(takeLegacyKnownHost('h', 22)).toBe(FP_A)
+    expect(localStorage.getItem(LEGACY_KEY)).toBeNull()
   })
 
-  it('存储损坏或字段非法时回退为空信任库', () => {
-    localStorage.setItem('webutils.ssh.knownHosts', 'not-json')
-    expect(loadKnownHosts()).toEqual({})
-    localStorage.setItem('webutils.ssh.knownHosts', JSON.stringify({ version: 1, keys: { 'h:22': 'bad' } }))
-    expect(loadKnownHosts()).toEqual({})
-    expect(findKnownFingerprint('h', 22)).toBeNull()
+  it('存储损坏或指纹非法时回退为空表', () => {
+    localStorage.setItem(LEGACY_KEY, 'not-json')
+    expect(loadLegacyKnownHosts()).toEqual({})
+    localStorage.setItem(LEGACY_KEY, JSON.stringify({ version: 1, keys: { 'h:22': 'bad' } }))
+    expect(loadLegacyKnownHosts()).toEqual({})
   })
 })
