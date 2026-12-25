@@ -64,12 +64,12 @@
 
 - **会话归属**：每个会话记录创建它的 WS 连接 ID；`session.send` / `session.close` 只能由同一连接调用，否则返回 `session access denied`。WS 连接断开时，该连接名下的全部会话会被关闭并释放资源。
 - **主动关闭**：`session.close` 会触发一条 `close` 事件，用于前端复位按钮；驱动无需再上报 `close`。
-- **被动断开**：驱动检测到远端退出或链路中断时上报一次 `close`，`Manager` 先转发事件再回收会话。MQTT 开启自动重连时不上报 `close`，改以 `{"linkState":"down"|"up"}` 的 `message` 事件驱动状态条，会话与按钮保持。
+- **被动断开**：驱动检测到远端退出或链路中断时上报一次 `close`，`Manager` 先转发事件再回收会话。MQTT 开启自动重连时不上报 `close`，改以 `{"linkState":"down"|"up"}` 的 `message` 事件驱动状态条，会话与按钮保持；驱动在重连成功后重新下发该会话已订阅的主题。
 - **早到事件**：驱动在 `Open` 返回前发出的事件由 `Manager` 暂存，在 `open` 事件之后按序转发。
 
 ## 限制与超时
 
-- 单个 WS 帧读上限 32MB；每次 RPC 调用的服务端处理上限为 120s。
+- 单个 WS 帧读上限 32MB；每次 RPC 调用的服务端 ctx 上限为 120s，HTTP/TCP 请求带 `timeoutMs` 时由驱动派生独立 ctx，最长可到 1 小时。
 - 服务端每 54s 发送一次 WebSocket Ping，60s 未收到 Pong 则判定连接失效。
 - 前端在 WS 断开后每 1.5s 重连一次；断线时清空运行时会话与流数据，不恢复旧会话（浏览器本地保存的设置与凭据按约定保留）。
 - 驱动侧的超时各不相同：HTTP 默认 30s、TCP 默认 5s，HTTP / TCP / UDP 的 `timeoutMs` 与 WS 的 `heartbeatMs` 上限均为 1 小时。

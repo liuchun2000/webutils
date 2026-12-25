@@ -1,6 +1,6 @@
 // WS RPC 客户端的线路语义单测：排队、重连、超时与事件分发。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionEvent } from './rpc'
+import { CALL_TIMEOUT_MS, type SessionEvent } from './rpc'
 
 type RpcClient = typeof import('./rpc')['rpc']
 type Status = 'connecting' | 'open' | 'closed'
@@ -141,10 +141,11 @@ describe('RpcClient', () => {
     const ws = latestSocket()
     ws.open()
     const inflight = rpc.call('session.send')
-    vi.advanceTimersByTime(119_999)
+    vi.advanceTimersByTime(CALL_TIMEOUT_MS - 1)
     expect(ws.sent).toHaveLength(1)
     vi.advanceTimersByTime(1)
     await expect(inflight).rejects.toThrow('WebSocket 请求超时')
+    expect(CALL_TIMEOUT_MS).toBeGreaterThan(3_600_000)
   })
 
   it('主动断开后不自动重连', () => {

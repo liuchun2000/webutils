@@ -57,7 +57,7 @@ type Driver interface {
 | `udp` | 不使用 | `host`、`port`、`payload`、`timeoutMs` | `status`（`response`/`closed`/`inconclusive`/`error`）、`message`、`payload` |
 | `ws` | `url`、`mode`、`headers`、`heartbeatMs`、`heartbeatMessage`、`heartbeatResponse`、`showHeartbeat`、`proxy` | `message` | `message`、`binary`、`heartbeat`、`frame` 事件记录收发帧 |
 | `ssh` | `host`、`port`、`username`、`password`、`hostKeyFingerprint`、`proxy`（兼容旧扁平 `proxy*` 字段） | `type`（`resize` 时带 `cols`/`rows`）、`input` | `text` |
-| `mqtt` | `url`、`version`、`clientId`、`username`、`password`、`cleanStart`、`keepAlive`、`skipTlsVerify`、`autoReconnect`、遗嘱字段、`proxy` | `action`（`subscribe`/`unsubscribe`/`publish`）、`topic`、`payload`、`subscribeQos`、`publishQos`、`retain` | `action`、`topic`、`payload`、`qos`、`retain`、`connected`、`linkState` |
+| `mqtt` | `url`、`version`、`clientId`、`username`、`password`、`cleanStart`、`keepAlive`、`sessionExpiryInterval`（仅 5.0）、`skipTlsVerify`、`autoReconnect`、遗嘱字段、`proxy` | `action`（`subscribe`/`unsubscribe`/`publish`）、`topic`、`payload`、`subscribeQos`、`publishQos`、`retain` | `action`、`topic`、`payload`、`qos`、`retain`、`connected`、`linkState` |
 
 代理配置统一使用 `netproxy.Config`（`internal/netproxy/netproxy.go`）：`type`（空/`direct`/`socks5`/`socks5h`/`http`/`https`）、`host`、`port`、`username`、`password`，在驱动 config 中以 `proxy` 字段嵌入。UDP 固定直连，不支持代理。
 

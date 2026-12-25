@@ -116,7 +116,9 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	// 派生独立 ctx：网关 dispatch 的 120s deadline 不能截断用户指定的更长
+	// timeoutMs（最大 1 小时），与 tcpdriver 的拨号 ctx 处理一致。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	// Go 1.21+ 的 http.Transport 用 WithoutCancel 派生拨号 ctx，会丢掉
 	// deadline；把 timeoutMs 放进 ctx value，让 netproxy 的 DialContext

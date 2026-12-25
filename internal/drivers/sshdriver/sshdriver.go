@@ -53,7 +53,7 @@ type Config struct {
 	Password           string          `json:"password"`
 	HostKeyFingerprint string          `json:"hostKeyFingerprint"`
 	Proxy              netproxy.Config `json:"proxy"`
-	// 旧版扁平代理字段保留兼容；填写时的行为与嵌套 proxy 一致。
+	// 扁平代理字段与嵌套 proxy 等价；proxy 字段非空时优先使用嵌套配置。
 	ProxyType     string `json:"proxyType"`
 	ProxyHost     string `json:"proxyHost"`
 	ProxyPort     int    `json:"proxyPort"`
@@ -67,7 +67,7 @@ func (c Config) proxyConfig() netproxy.Config {
 	}
 	typ := c.ProxyType
 	if typ == "" && c.ProxyHost != "" {
-		typ = "socks5h" // 兼容旧配置
+		typ = "socks5h" // 仅填写代理主机时默认按 SOCKS5（代理解析域名）处理
 	}
 	return netproxy.Config{
 		Type:     typ,

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,6 +50,7 @@ func (d *Driver) Describe() session.Description {
 			{Name: "password", Type: "string"},
 			{Name: "cleanStart", Type: "boolean"},
 			{Name: "keepAlive", Type: "number", Default: 60},
+			{Name: "sessionExpiryInterval", Type: "number", Default: 0},
 			{Name: "skipTlsVerify", Type: "boolean", Default: false},
 			{Name: "autoReconnect", Type: "boolean"},
 			{Name: "willEnabled", Type: "boolean", Default: false},
@@ -62,17 +64,20 @@ func (d *Driver) Describe() session.Description {
 }
 
 type Config struct {
-	URL           string `json:"url"`
-	Version       string `json:"version"`
-	ClientID      string `json:"clientId"`
-	Username      string `json:"username"`
-	Password      string `json:"password"`
-	CleanStart    bool   `json:"cleanStart"`
-	KeepAlive     int    `json:"keepAlive"`
-	SkipTLSVerify bool   `json:"skipTlsVerify"`
+	URL        string `json:"url"`
+	Version    string `json:"version"`
+	ClientID   string `json:"clientId"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	CleanStart bool   `json:"cleanStart"`
+	KeepAlive  int    `json:"keepAlive"`
+	// SessionExpiryInterval 仅用于 5.0，单位秒；0xFFFFFFFF 表示会话永不过期。
+	// 3.1/3.1.1 的会话保留由 CleanStart（CleanSession）单独控制。
+	SessionExpiryInterval uint32 `json:"sessionExpiryInterval"`
+	SkipTLSVerify         bool   `json:"skipTlsVerify"`
 	// AutoReconnect 是否在断线后由客户端持续自动重连。true 时会话保持、前端
 	// 按钮不复位；false 时断线即终结，驱动上报 close 让按钮复位、Manager 回收会话。
-	// 用指针区分「未配置」：缺省值 3.1/3.1.1 为 false（沿用历史行为），5.0 为 true
+	// 用指针区分「未配置」：缺省值 3.1/3.1.1 为 false，5.0 为 true
 	// （autopaho 本身就会持续重连）。注意 autopaho 没有关闭重连的开关，5.0 的
 	// false 是用 close 语义等效实现的：上报 close 后会话被回收、Close 取消连接
 	// ctx，后台重连随之停止。
@@ -146,6 +151,11 @@ type Session struct {
 	// 的会话才会上报 close（legacy 通过 ConnectionLostHandler，v5 通过 onDisconnect）；
 	// 开启自动重连时库会自行恢复连接，视为「连接未终结」，不上报 close。
 	closeEmitOnce sync.Once
+	// subscriptions 记录客户端主动订阅的主题及 QoS，供自动重连成功后重新下发。
+	// autopaho 与未开启 ResumeSubs 的 legacy 客户端都不维护订阅表，服务端在
+	// CleanStart 或会话过期后不会保留订阅；Send 与重连回调并发访问，须加锁。
+	subMu         sync.Mutex
+	subscriptions map[string]byte
 }
 
 func (s *Session) ID() string     { return s.id }
@@ -156,7 +166,7 @@ func (s *Session) Send(ctx context.Context, raw json.RawMessage) error {
 		Action       string `json:"action"`
 		Topic        string `json:"topic"`
 		Payload      string `json:"payload"`
-		QoS          *byte  `json:"qos"` // 兼容旧版调用方
+		QoS          *byte  `json:"qos"` // 统一 QoS 字段，优先由 subscribeQos / publishQos 覆盖
 		SubscribeQoS *byte  `json:"subscribeQos"`
 		PublishQoS   *byte  `json:"publishQos"`
 		Retain       bool   `json:"retain"`
@@ -181,6 +191,7 @@ func (s *Session) Send(ctx context.Context, raw json.RawMessage) error {
 		} else if token := s.legacy.Subscribe(p.Topic, qos, nil); token.Wait() && token.Error() != nil {
 			return token.Error()
 		}
+		s.addSubscription(p.Topic, qos)
 		s.emitJSON(session.EventMessage, "out", map[string]any{"action": "subscribe", "topic": p.Topic, "qos": qos})
 	case "unsubscribe":
 		if s.version == "5.0" {
@@ -191,6 +202,7 @@ func (s *Session) Send(ctx context.Context, raw json.RawMessage) error {
 		} else if token := s.legacy.Unsubscribe(p.Topic); token.Wait() && token.Error() != nil {
 			return token.Error()
 		}
+		s.removeSubscription(p.Topic)
 		s.emitJSON(session.EventMessage, "out", map[string]any{"action": "unsubscribe", "topic": p.Topic})
 	case "publish":
 		qos := qosValue(p.PublishQoS, p.QoS)
@@ -233,8 +245,56 @@ func (s *Session) Close() error {
 	return err
 }
 
-// autoReconnect 返回生效值。未显式配置时：3.1/3.1.1 关闭（历史行为：断线即终结
-// 会话），5.0 开启（autopaho 的固有行为）。
+func (s *Session) addSubscription(topic string, qos byte) {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	if s.subscriptions == nil {
+		s.subscriptions = make(map[string]byte)
+	}
+	s.subscriptions[topic] = qos
+}
+
+func (s *Session) removeSubscription(topic string) {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	delete(s.subscriptions, topic)
+}
+
+// snapshotSubscriptions 按主题排序返回订阅快照，避免持锁进行网络 I/O。
+func (s *Session) snapshotSubscriptions() []paho5msg.SubscribeOptions {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	subs := make([]paho5msg.SubscribeOptions, 0, len(s.subscriptions))
+	for topic, qos := range s.subscriptions {
+		subs = append(subs, paho5msg.SubscribeOptions{Topic: topic, QoS: qos})
+	}
+	sort.Slice(subs, func(i, j int) bool { return subs[i].Topic < subs[j].Topic })
+	return subs
+}
+
+// resubscribeV5 在重连成功后重新下发客户端订阅。autopaho 不保存订阅表，
+// 重连若使用 CleanStart 或新会话，服务端订阅会丢失。
+func (s *Session) resubscribeV5(ctx context.Context, cm *paho5.ConnectionManager) {
+	subs := s.snapshotSubscriptions()
+	if len(subs) == 0 {
+		return
+	}
+	if _, err := cm.Subscribe(ctx, &paho5msg.Subscribe{Subscriptions: subs}); err != nil {
+		s.emitError(fmt.Errorf("重连后恢复订阅失败：%w", err))
+	}
+}
+
+// resubscribeLegacy 在重连成功后逐条重新下发客户端订阅。
+func (s *Session) resubscribeLegacy(client paho.Client) {
+	for _, sub := range s.snapshotSubscriptions() {
+		if token := client.Subscribe(sub.Topic, sub.QoS, nil); token.Wait() && token.Error() != nil {
+			s.emitError(fmt.Errorf("重连后恢复订阅 %s 失败：%w", sub.Topic, token.Error()))
+		}
+	}
+}
+
+// autoReconnect 返回生效值。未显式配置时：3.1/3.1.1 关闭（断线即终结会话），
+// 5.0 开启（autopaho 的固有行为）。
 func (c Config) autoReconnect() bool {
 	if c.AutoReconnect != nil {
 		return *c.AutoReconnect
@@ -301,7 +361,7 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 	//   - AutoReconnect=false：连接即终结、无法自行恢复，上报 close 让前端复位按钮、
 	//     Manager 回收会话。
 	//   - AutoReconnect=true：库会持续重连（与 v5 autopaho 一致），不上报 close，
-	//     避免把「重连中」误判为「已断开」；改为上报链路状态，让界面能提示
+	//     避免把「重连中」误判为「已断开」；上报链路状态，让界面能提示
 	//     「连接已中断，正在自动重连」。
 	o.SetConnectionLostHandler(func(_ paho.Client, err error) {
 		if err != nil {
@@ -315,9 +375,11 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 		s.emitClose()
 	})
 	// 每次（重）连成功都会触发，包括首次连接。首次时链路状态本来就是 up，
-	// emitLinkState 会因状态未翻转而跳过；重连成功时它负责把状态复位。
-	o.SetOnConnectHandler(func(paho.Client) {
+	// emitLinkState 会因状态未翻转而跳过；重连成功时它负责把状态复位并恢复订阅。
+	// 首次连接时订阅表为空，不会重复下发。
+	o.SetOnConnectHandler(func(c paho.Client) {
 		s.emitLinkState(false)
+		s.resubscribeLegacy(c)
 	})
 	client := paho.NewClient(o)
 	token := client.Connect()
@@ -379,13 +441,23 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 	if useTLS {
 		u.Scheme = "tls"
 	}
-	ac := paho5.ClientConfig{ServerUrls: []*url.URL{u}, KeepAlive: uint16(cfg.KeepAlive), CleanStartOnInitialConnection: cfg.CleanStart, ClientConfig: cc}
-	// 重连成功（含首次连接）时复位链路状态。首次连接时 s 可能尚未赋值或状态本就
-	// 是 up，emitLinkState 都会安全跳过。
-	ac.OnConnectionUp = func(*paho5.ConnectionManager, *paho5msg.Connack) {
-		if s != nil {
-			s.emitLinkState(false)
+	ac := paho5.ClientConfig{
+		ServerUrls:                    []*url.URL{u},
+		KeepAlive:                     uint16(cfg.KeepAlive),
+		CleanStartOnInitialConnection: cfg.CleanStart,
+		SessionExpiryInterval:         cfg.SessionExpiryInterval,
+		ClientConfig:                  cc,
+	}
+	// 重连成功（含首次连接）时复位链路状态并恢复订阅。首次连接时 s 可能尚未
+	// 赋值且订阅表为空，回调会安全跳过；AwaitConnection 可能先于本回调返回。
+	ac.OnConnectionUp = func(cm *paho5.ConnectionManager, _ *paho5msg.Connack) {
+		if s == nil {
+			return
 		}
+		s.emitLinkState(false)
+		ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+		defer cancel()
+		s.resubscribeV5(ctx, cm)
 	}
 	ac.SetUsernamePassword(cfg.Username, []byte(cfg.Password))
 	if cfg.WillEnabled {
@@ -395,7 +467,7 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 		ac.TlsCfg = &tls.Config{InsecureSkipVerify: cfg.SkipTLSVerify, ServerName: u.Hostname()} // #nosec G402 -- 用户显式选择跳过证书校验
 	}
 	if cfg.Proxy.Enabled() {
-		// 自定义拨号完全替换库内建连。openV5 已把 mqtts 改写成 tls，所以这里判 tls。
+		// 自定义拨号完全替换库内建连。openV5 会将 mqtts 改写成 tls，所以这里判 tls。
 		// 钩子绕过库内 TLS，必须自己握手；v5 多 goroutine 直接并发写 Conn，
 		// packets.Write 靠 sync.Locker 鸭子类型加锁，故最外层必须包 NewThreadSafeConn。
 		proxyCfg := cfg.Proxy

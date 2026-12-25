@@ -73,11 +73,9 @@ func dialTimeoutFromContext(ctx context.Context) time.Duration {
 
 // effectiveTimeout 决定本次拨号与代理握手允许的最长时间。
 //
-// 优先级：调用方 ctx 的剩余时间（httpdriver 把 timeoutMs 放进 request ctx，
-// 可达 1 小时）> Config.Timeout（驱动显式设置的拨号上限）> defaultTimeout。
-// 早期实现先以 defaultTimeout 为基准再取较小值，会把 ctx 里更长的 deadline
-// 砍成 10s，导致 HTTP 的大 timeoutMs 失效；这里改成「谁更紧谁生效」，但只在
-// 更紧的一方确实存在时才收紧。
+// 取调用方 ctx 剩余时间（httpdriver 把 timeoutMs 放进 request ctx）与
+// Config.Timeout（驱动显式设置的拨号上限）中更紧的一方；两者都未设限时回落到
+// defaultTimeout。只在确实存在更紧的约束时收紧，避免截断较长的请求超时。
 func (c Config) effectiveTimeout(ctx context.Context) time.Duration {
 	if dl, ok := ctx.Deadline(); ok {
 		if d := time.Until(dl); d > 0 {

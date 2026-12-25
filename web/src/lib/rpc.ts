@@ -24,7 +24,8 @@ interface PendingCall {
 }
 
 const CONNECT_WAIT_MS = 15_000  // 等待 WS 就绪的上限
-const CALL_TIMEOUT_MS = 120_000 // 与后端 dispatch 的 120s 上限一致
+// 略大于后端请求超时上限（1 小时），避免长耗时请求被前端提前判超时。
+export const CALL_TIMEOUT_MS = 3_660_000
 
 class RpcClient {
   private ws: WebSocket | null = null

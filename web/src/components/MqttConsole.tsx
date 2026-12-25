@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useApp } from '../store'
 import { useSavedValue } from '../lib/savedSettings'
 import { toProxyPayload } from '../lib/proxy'
+import { buildMqttConnectConfig, MQTT_MAX_KEEP_ALIVE, MQTT_NEVER_EXPIRE } from '../lib/mqttConnectConfig'
 import { ProxyFields, useProxyState } from './ProxyFields'
 import ConnectionStatus from './ConnectionStatus'
 
@@ -25,6 +26,9 @@ export default function MqttConsole() {
   const [autoReconnect, setAutoReconnect] = useSavedValue('mqtt.autoReconnect', false)
   // 5.0 的 autopaho 默认持续重连，偏好单独保存，缺省为开启。
   const [autoReconnectV5, setAutoReconnectV5] = useSavedValue('mqtt.autoReconnectV5', true)
+  const [cleanStart, setCleanStart] = useSavedValue('mqtt.cleanStart', false)
+  const [keepAlive, setKeepAlive] = useSavedValue('mqtt.keepAlive', '60')
+  const [sessionExpiryInterval, setSessionExpiryInterval] = useSavedValue('mqtt.sessionExpiryInterval', '0')
   const [willEnabled, setWillEnabled] = useSavedValue('mqtt.willEnabled', false)
   const [willTopic, setWillTopic] = useSavedValue('mqtt.willTopic', '')
   const [willPayload, setWillPayload] = useSavedValue('mqtt.willPayload', '')
@@ -53,7 +57,12 @@ export default function MqttConsole() {
     setError('')
     let sid = ''
     try {
-      sid = await createSession('mqtt', { url, version, clientId, username, password, skipTlsVerify, autoReconnect: autoReconnectOn, willEnabled, willTopic, willPayload, willQos: Number(willQos), willRetain, proxy: toProxyPayload(proxyState) })
+      sid = await createSession('mqtt', buildMqttConnectConfig({
+        url, version, clientId, username, password, skipTlsVerify, autoReconnect: autoReconnectOn,
+        cleanStart, keepAlive, sessionExpiryInterval,
+        willEnabled, willTopic, willPayload, willQos, willRetain,
+        proxy: toProxyPayload(proxyState),
+      }))
       setParamsOpen(false)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -97,6 +106,9 @@ export default function MqttConsole() {
         <Field label="Broker 地址"><input disabled={connected} value={url} onChange={e => setUrl(e.target.value)} placeholder="mqtt:// 或 mqtts://" className={`${inputClass} w-72`} /></Field>
         <Field label="协议版本"><select disabled={connected} value={version} onChange={e => setVersion(e.target.value)} className={inputClass}><option value="3.1">3.1</option><option value="3.1.1">3.1.1</option><option value="5.0">5.0</option></select></Field>
         <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600" title="关闭：断线即结束会话，按钮复位为可重连；开启：客户端持续自动重连，会话保持（5.0 默认开启）"><input disabled={connected} type="checkbox" checked={autoReconnectOn} onChange={e => setAutoReconnectOn(e.target.checked)} />自动重连</label>
+        <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600" title={version === '5.0' ? 'Clean Start：勾选后首次连接清空服务端会话；不勾选则按会话过期时间恢复会话' : 'Clean Session：勾选后不保留持久会话与离线消息，不勾选则由 Broker 保留订阅与离线消息'}><input disabled={connected} type="checkbox" checked={cleanStart} onChange={e => setCleanStart(e.target.checked)} />{version === '5.0' ? 'Clean Start' : 'Clean Session'}</label>
+        <Field label="心跳(s)"><input disabled={connected} type="number" min={1} max={MQTT_MAX_KEEP_ALIVE} value={keepAlive} onChange={e => setKeepAlive(e.target.value)} className={`${inputClass} w-20`} /></Field>
+        {version === '5.0' && <Field label="会话过期(s)"><input disabled={connected} type="number" min={0} max={MQTT_NEVER_EXPIRE} value={sessionExpiryInterval} onChange={e => setSessionExpiryInterval(e.target.value)} title="0：连接关闭即结束会话；4294967295：永不过期" className={`${inputClass} w-32`} /></Field>}
         <Field label="Client ID"><input disabled={connected} value={clientId} onChange={e => setClientId(e.target.value)} className={`${inputClass} w-40`} /></Field>
         <Field label="用户名"><input disabled={connected} value={username} onChange={e => setUsername(e.target.value)} className={`${inputClass} w-32`} /></Field>
         <Field label="密码"><input disabled={connected} type="password" value={password} onChange={e => setPassword(e.target.value)} className={`${inputClass} w-32`} /></Field>
