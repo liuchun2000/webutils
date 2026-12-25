@@ -41,6 +41,7 @@
 | `ping` | 无 | `{"pong":true}` | 探活 |
 | `info` | 无 | `{"version":"...","protocolVersion":"1","drivers":[...]}` | 与 `/api/info` 同源的服务端信息 |
 | `drivers.describe` | 无 | `{"drivers":[{"name":"http","label":"HTTP/HTTPS","config":[...],"supportsProxy":true}]}` | 返回各驱动 config 字段描述，供外部客户端自动发现配置契约 |
+| `ssh.knownHosts` | 无 | `{"keys":{"host:port":"SHA256:..."}}` | 只读返回 SSH 主机指纹信任库（服务端 `~/.webutils/ssh_known_hosts.json`），键已规范化 |
 | `session.create` | `{"driver":"http","config":{...}}` | `{"sessionId":"http-1"}` | 创建会话，`config` 结构见驱动开发指南 |
 | `session.send` | `{"sessionId":"http-1","data":{...}}` | `{"sent":true}` | 提交一次交互，`data` 由驱动解释 |
 | `session.close` | `{"sessionId":"http-1"}` | `{"closed":true}` | 主动关闭并回收会话 |
@@ -66,6 +67,7 @@
 - **主动关闭**：`session.close` 会触发一条 `close` 事件，用于前端复位按钮；驱动无需再上报 `close`。
 - **被动断开**：驱动检测到远端退出或链路中断时上报一次 `close`，`Manager` 先转发事件再回收会话。MQTT 开启自动重连时不上报 `close`，改以 `{"linkState":"down"|"up"}` 的 `message` 事件驱动状态条，会话与按钮保持；驱动在重连成功后重新下发该会话已订阅的主题。
 - **早到事件**：驱动在 `Open` 返回前发出的事件由 `Manager` 暂存，在 `open` 事件之后按序转发。
+- **SSH 主机密钥**：`config.hostKeyFingerprint` 非空时严格比对，通过后登记到共享信任库；为空时按 TOFU 自动记住首次指纹，变更时返回 `SSH 主机指纹已变更；此前信任：<旧指纹>；当前指纹：<新指纹>` 并拒绝连接，显式传入新指纹可完成更新。
 
 ## 限制与超时
 

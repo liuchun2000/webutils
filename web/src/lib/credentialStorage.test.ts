@@ -24,11 +24,12 @@ afterEach(() => {
 describe('clearSavedCredentials', () => {
   it('removes only saved password keys and preserves other settings', () => {
     localStorage.setItem('webutils.settings.ssh.password', JSON.stringify('secret'))
+    localStorage.setItem('webutils.settings.ssh.savedPasswords', JSON.stringify({ '["10.0.0.1",22,"root"]': 'secret' }))
     localStorage.setItem('webutils.settings.http.proxy.password', JSON.stringify('proxypass'))
     localStorage.setItem('webutils.settings.http.url', JSON.stringify('https://example.com'))
     localStorage.setItem('webutils.ssh.knownHosts', JSON.stringify({}))
 
-    expect(clearSavedCredentials()).toBe(2)
+    expect(clearSavedCredentials()).toBe(3)
     for (const key of SAVED_CREDENTIAL_KEYS) {
       expect(localStorage.getItem(key)).toBeNull()
     }

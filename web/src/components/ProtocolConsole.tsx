@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useApp, subscribeSshOutput } from '../store'
 import { useSavedValue } from '../lib/savedSettings'
+import { EMPTY_SAVED_PASSWORDS, sshPasswordKey, updateSavedPasswords } from '../lib/sshSavedPasswords'
+import { rpc } from '../lib/rpc'
 import { toProxyPayload } from '../lib/proxy'
 import { ProxyFields, useProxyState } from './ProxyFields'
 import ConnectionStatus from './ConnectionStatus'
@@ -24,14 +26,24 @@ import {
   type SshCommandRecord,
 } from '../lib/sshHistory'
 import {
-  findKnownFingerprint,
+  knownHostKey,
+  loadLegacyKnownHosts,
   parseHostKeyChallenge,
-  rememberHostKey,
+  takeLegacyKnownHost,
   type HostKeyChallenge,
 } from '../lib/sshKnownHosts'
 import type { SshTerminalHandle } from './SshTerminal'
 
 const SshTerminal = lazy(() => import('./SshTerminal'))
+
+const fetchKnownHosts = async (): Promise<Record<string, string>> => {
+  try {
+    const res = await rpc.call<{ keys: Record<string, string> }>('ssh.knownHosts')
+    return res.keys ?? {}
+  } catch {
+    return {}
+  }
+}
 
 type Protocol = 'tcp' | 'udp' | 'ws' | 'ssh'
 
@@ -49,7 +61,8 @@ export default function ProtocolConsole() {
   const [host, setHost] = useSavedValue(`${protocol}.host`, '127.0.0.1')
   const [port, setPort] = useSavedValue(`${protocol}.port`, protocol === 'ssh' ? '22' : protocol === 'ws' ? '8080' : '80')
   const [username, setUsername] = useSavedValue('ssh.username', 'root')
-  const [password, setPassword] = useSavedValue('ssh.password', '')
+  const [savedPasswords, setSavedPasswords] = useSavedValue<Record<string, string>>('ssh.savedPasswords', EMPTY_SAVED_PASSWORDS)
+  const [password, setPassword] = useState(() => savedPasswords[sshPasswordKey(host, Number(port), username)] ?? '')
   const [hostKeyFingerprint, setHostKeyFingerprint] = useSavedValue('ssh.hostKeyFingerprint', '')
   // SSH 代理参数使用扁平存储键（ssh.proxyEnabled 等），提交时统一转换为嵌套 proxy 字段。
   const [proxyState, proxySetters] = useProxyState(protocol, protocol === 'ssh')
@@ -74,6 +87,7 @@ export default function ProtocolConsole() {
   const [connectionHistory, setConnectionHistory] = useState<SshConnectionRecord[]>(loadSshConnectionHistory)
   const connectionHistoryRef = useRef(connectionHistory)
   const [runningCommandId, setRunningCommandId] = useState<string | null>(null)
+  const activeFingerprintRef = useRef('')
   const terminalRef = useRef<SshTerminalHandle>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const framesEndRef = useRef<HTMLDivElement>(null)
@@ -91,11 +105,13 @@ export default function ProtocolConsole() {
         await createSession('ws', { url: normalized, mode: wsMode, heartbeatMs: Number(heartbeatMs) || 0, heartbeatMessage, heartbeatResponse, showHeartbeat, proxy: toProxyPayload(proxyState) })
       } else {
         const proxy = toProxyPayload(proxyState)
+        const key = knownHostKey(host, Number(port))
+        const known = (await fetchKnownHosts())[key] ?? ''
         const manual = hostKeyFingerprint.trim()
-        // 手填指纹时启用严格校验：不匹配即拒绝，不用服务端指纹覆盖手填值。
-        const strict = manual !== '' && !confirmedFingerprint
-        const known = findKnownFingerprint(host, Number(port)) ?? ''
-        const initialFingerprint = confirmedFingerprint ?? manual ?? known
+        // 后端信任库是权威源；仅当后端无记录时把旧 localStorage 指纹作为严格校验值迁移。
+        const legacy = !known && !confirmedFingerprint ? loadLegacyKnownHosts()[key] ?? '' : ''
+        const strict = manual !== '' || confirmedFingerprint !== undefined
+        const initialFingerprint = confirmedFingerprint ?? manual ?? legacy
         let effectiveFingerprint = initialFingerprint
         const sshConfig = (fp: string) => ({
           host, port: Number(port), username, password, hostKeyFingerprint: fp, proxy,
@@ -105,26 +121,28 @@ export default function ProtocolConsole() {
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e)
           const challenge = parseHostKeyChallenge(msg)
-          if (strict || !challenge) throw e
-          if (challenge.kind === 'first') {
-            // 首次连接自动信任并记录真实指纹，界面提示指纹供事后核对。
-            effectiveFingerprint = challenge.actual
-            rememberHostKey(host, Number(port), challenge.actual)
-            setNotice(`已记住主机指纹 ${challenge.actual}，可按需与服务器管理员核对`)
-            await createSession('ssh', sshConfig(challenge.actual))
-          } else {
-            // 指纹变更必须显式确认：不自动覆盖信任库、不保存连接历史。
-            setHostKeyChallenge({ ...challenge, expected: known })
+          // 迁移旧指纹时发现服务器指纹已变，同样按变更阻断，不静默覆盖旧信任。
+          if (legacy && !manual && challenge?.kind === 'mismatch') {
+            setHostKeyChallenge({ kind: 'changed', expected: legacy, actual: challenge.actual })
             return
           }
+          if (strict || !challenge || challenge.kind !== 'changed') throw e
+          // 指纹变更必须显式确认：不写信任库、不保存连接历史。
+          setHostKeyChallenge(challenge)
+          return
         }
+        if (legacy || known) takeLegacyKnownHost(host, Number(port))
         if (confirmedFingerprint) {
-          // 仅在用户确认后连接成功时更新信任库，避免失败的连接污染记录。
           effectiveFingerprint = confirmedFingerprint
-          rememberHostKey(host, Number(port), confirmedFingerprint)
           setHostKeyFingerprint('')
+          setNotice(`已更新并信任主机指纹 ${confirmedFingerprint}`)
+        } else if (!known && !manual && !legacy) {
+          effectiveFingerprint = (await fetchKnownHosts())[key] ?? ''
+          if (effectiveFingerprint) setNotice(`已记住主机指纹 ${effectiveFingerprint}，可按需与服务器管理员核对`)
         }
+        activeFingerprintRef.current = effectiveFingerprint
         // createSession 返回表示 TCP、SSH 握手、PTY 与 Shell 均已完成。
+        setSavedPasswords(updateSavedPasswords(savedPasswords, host, Number(port), username, password))
         const next = upsertSshConnection(connectionHistoryRef.current, {
           host, port: Number(port), username,
           hostKeyFingerprint: effectiveFingerprint, proxy,
@@ -163,8 +181,12 @@ export default function ProtocolConsole() {
   }
   const isProbe = protocol === 'tcp' || protocol === 'udp'
   const target = sshTarget(host, Number(port), username)
+  // 目标变化或清除已保存凭据时，密码框同步为当前目标记忆的密码。
+  useEffect(() => {
+    setPassword(savedPasswords[target.key] ?? '')
+  }, [target.key, savedPasswords])
   const recordCommand = (command: string) => {
-    const fingerprint = findKnownFingerprint(host, Number(port)) ?? hostKeyFingerprint.trim()
+    const fingerprint = activeFingerprintRef.current || hostKeyFingerprint.trim()
     const next = appendSshCommand(sshHistoryRef.current, target, fingerprint, command)
     if (next === sshHistoryRef.current) return
     sshHistoryRef.current = next
@@ -192,9 +214,8 @@ export default function ProtocolConsole() {
     setHost(record.host)
     setPort(String(record.port))
     setUsername(record.username)
-    // 历史指纹写入按目标索引的信任库；手动输入框留空以启用 TOFU 校验。
+    // 手动输入框留空，由后端信任库按目标校验主机指纹。
     setHostKeyFingerprint('')
-    if (record.hostKeyFingerprint) rememberHostKey(record.host, record.port, record.hostKeyFingerprint)
     if (record.proxy) {
       proxySetters.setEnabled(true)
       proxySetters.setType(record.proxy.type)

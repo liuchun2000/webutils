@@ -3,6 +3,7 @@ import { reloadSavedValues } from './savedSettings'
 // 集中列出 localStorage 中保存密码的键；非敏感设置与 SSH 主机指纹信任库不在此列。
 export const SAVED_CREDENTIAL_KEYS = [
   'webutils.settings.ssh.password',
+  'webutils.settings.ssh.savedPasswords',
   'webutils.settings.mqtt.password',
   'webutils.settings.ssh.proxyPassword',
   'webutils.settings.http.proxy.password',

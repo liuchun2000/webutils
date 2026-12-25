@@ -2,7 +2,6 @@ package sshdriver
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -100,14 +99,7 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	}
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, target, &ssh.ClientConfig{User: cfg.Username, Auth: []ssh.AuthMethod{ssh.Password(cfg.Password)}, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-		fingerprint := ssh.FingerprintSHA256(key)
-		if cfg.HostKeyFingerprint == "" {
-			return fmt.Errorf("首次连接请核对并填写 SSH 主机指纹：%s", fingerprint)
-		}
-		if subtle.ConstantTimeCompare([]byte(cfg.HostKeyFingerprint), []byte(fingerprint)) != 1 {
-			return fmt.Errorf("SSH 主机指纹不匹配；当前指纹：%s", fingerprint)
-		}
-		return nil
+		return VerifyHostKey(cfg.Host, cfg.Port, cfg.HostKeyFingerprint, key)
 	}, Timeout: 10 * time.Second})
 	if err != nil {
 		_ = conn.Close()

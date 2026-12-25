@@ -136,3 +136,34 @@ func TestHandleSessionLifecycle(t *testing.T) {
 		t.Fatalf("owner after close = %q, want empty", got)
 	}
 }
+
+type knownHostsDriver struct{ echoDriver }
+
+func (knownHostsDriver) Name() string { return "ssh" }
+func (knownHostsDriver) KnownHosts() map[string]string {
+	return map[string]string{"example.com:22": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+}
+
+func TestHandleSshKnownHosts(t *testing.T) {
+	reg := session.NewRegistry()
+	reg.Register(knownHostsDriver{})
+	g := New(session.NewManager(reg), ServerInfo{})
+	res, err := g.handle(context.Background(), "c1", &request{Method: "ssh.knownHosts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Keys map[string]string `json:"keys"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Keys["example.com:22"] != "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" {
+		t.Fatalf("unexpected keys: %v", out.Keys)
+	}
+
+	res, err = newTestGateway().handle(context.Background(), "c1", &request{Method: "ssh.knownHosts"})
+	if err != nil || string(res) != `{"keys":{}}` {
+		t.Fatalf("ssh.knownHosts without ssh driver = %s, %v", res, err)
+	}
+}
