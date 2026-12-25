@@ -126,7 +126,7 @@ export default function ProtocolConsole() {
         }
         // createSession 返回表示 TCP、SSH 握手、PTY 与 Shell 均已完成。
         const next = upsertSshConnection(connectionHistoryRef.current, {
-          host, port: Number(port), username, password,
+          host, port: Number(port), username,
           hostKeyFingerprint: effectiveFingerprint, proxy,
         })
         connectionHistoryRef.current = next
@@ -192,7 +192,6 @@ export default function ProtocolConsole() {
     setHost(record.host)
     setPort(String(record.port))
     setUsername(record.username)
-    setPassword(record.password)
     // 历史指纹写入按目标索引的信任库；手动输入框留空以启用 TOFU 校验。
     setHostKeyFingerprint('')
     if (record.hostKeyFingerprint) rememberHostKey(record.host, record.port, record.hostKeyFingerprint)
@@ -202,14 +201,12 @@ export default function ProtocolConsole() {
       proxySetters.setHost(record.proxy.host)
       proxySetters.setPort(String(record.proxy.port))
       proxySetters.setUsername(record.proxy.username)
-      proxySetters.setPassword(record.proxy.password)
     } else {
       proxySetters.setEnabled(false)
       proxySetters.setType('socks5h')
       proxySetters.setHost('')
       proxySetters.setPort('1080')
       proxySetters.setUsername('')
-      proxySetters.setPassword('')
     }
   }
   const runHistoryCommand = async (record: SshCommandRecord) => {

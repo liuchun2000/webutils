@@ -6,7 +6,6 @@ export interface SshConnectionRecord {
   host: string
   port: number
   username: string
-  password: string
   hostKeyFingerprint: string
   proxy?: ProxyConfig
   /** 用户在历史连接条目中填写的用途备注，不参与连接配置 */
@@ -24,10 +23,6 @@ interface ConnectionHistoryStore {
 const STORAGE_KEY = 'webutils.ssh.connectionHistory'
 const MAX_RECORDS = 50
 
-export function sshConnectionKey(host: string, port: number, username: string, password: string) {
-  return JSON.stringify([sshTarget(host, port, username).key, password])
-}
-
 export function loadSshConnectionHistory(): SshConnectionRecord[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{"version":1,"records":[]}')
@@ -36,11 +31,19 @@ export function loadSshConnectionHistory(): SshConnectionRecord[] {
     if (!Array.isArray(records)) return []
     return records
       .filter(isRecord)
-      .map((record) => ({ ...record, note: record.note ?? '' }))
+      .map((record) => stripSecrets({ ...record, note: record.note ?? '' }))
       .slice(0, MAX_RECORDS)
   } catch {
     return []
   }
+}
+
+// 连接历史只保存连接目标与信任信息，密码一律由表单独立管理。
+function stripSecrets<T extends { proxy?: ProxyConfig }>(value: T): T {
+  const clean = { ...value }
+  delete (clean as T & { password?: string }).password
+  if (clean.proxy) clean.proxy = { ...clean.proxy, password: '' }
+  return clean
 }
 
 export function saveSshConnectionHistory(records: SshConnectionRecord[]) {
@@ -56,22 +59,16 @@ export function upsertSshConnection(
   records: SshConnectionRecord[],
   connection: Omit<SshConnectionRecord, 'id' | 'note' | 'createdAt' | 'lastConnectedAt' | 'connectCount'>,
 ): SshConnectionRecord[] {
-  const key = sshConnectionKey(connection.host, connection.port, connection.username, connection.password)
+  const key = sshTarget(connection.host, connection.port, connection.username).key
   const now = new Date().toISOString()
-  const existing = records.find((record) => sshConnectionKey(record.host, record.port, record.username, record.password) === key)
+  const existing = records.find((record) => sshTarget(record.host, record.port, record.username).key === key)
+  const clean = stripSecrets({ ...connection })
   if (!existing) {
-    return [{
-      ...connection,
-      id: createId(),
-      note: '',
-      createdAt: now,
-      lastConnectedAt: now,
-      connectCount: 1,
-    }, ...records].slice(0, MAX_RECORDS)
+    return [{ ...clean, id: createId(), note: '', createdAt: now, lastConnectedAt: now, connectCount: 1 }, ...records].slice(0, MAX_RECORDS)
   }
   return [{
     ...existing,
-    ...connection,
+    ...clean,
     lastConnectedAt: now,
     connectCount: existing.connectCount + 1,
   }, ...records.filter((record) => record.id !== existing.id)]
@@ -97,7 +94,6 @@ function isRecord(value: unknown): value is SshConnectionRecord {
     && typeof item.host === 'string'
     && typeof item.port === 'number' && Number.isInteger(item.port) && item.port >= 1 && item.port <= 65535
     && typeof item.username === 'string'
-    && typeof item.password === 'string'
     && typeof item.hostKeyFingerprint === 'string'
     && typeof item.createdAt === 'string'
     && typeof item.lastConnectedAt === 'string'
