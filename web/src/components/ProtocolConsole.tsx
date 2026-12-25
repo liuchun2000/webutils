@@ -23,6 +23,12 @@ import {
   sshTarget,
   type SshCommandRecord,
 } from '../lib/sshHistory'
+import {
+  findKnownFingerprint,
+  parseHostKeyChallenge,
+  rememberHostKey,
+  type HostKeyChallenge,
+} from '../lib/sshKnownHosts'
 import type { SshTerminalHandle } from './SshTerminal'
 
 const SshTerminal = lazy(() => import('./SshTerminal'))
@@ -45,7 +51,7 @@ export default function ProtocolConsole() {
   const [username, setUsername] = useSavedValue('ssh.username', 'root')
   const [password, setPassword] = useSavedValue('ssh.password', '')
   const [hostKeyFingerprint, setHostKeyFingerprint] = useSavedValue('ssh.hostKeyFingerprint', '')
-  // SSH 沿用旧的本地存储键以兼容已保存配置，提交给后端时统一使用嵌套 proxy。
+  // SSH 代理参数使用扁平存储键（ssh.proxyEnabled 等），提交时统一转换为嵌套 proxy 字段。
   const [proxyState, proxySetters] = useProxyState(protocol, protocol === 'ssh')
   const [url, setUrl] = useSavedValue('ws.url', 'ws://127.0.0.1:8080')
   const [heartbeatMs, setHeartbeatMs] = useSavedValue('ws.heartbeatMs', '10000')
@@ -61,6 +67,8 @@ export default function ProtocolConsole() {
   const [paramsOpen, setParamsOpen] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [hostKeyChallenge, setHostKeyChallenge] = useState<HostKeyChallenge | null>(null)
   const [sshHistory, setSshHistory] = useState<SshCommandRecord[]>(loadSshHistory)
   const sshHistoryRef = useRef(sshHistory)
   const [connectionHistory, setConnectionHistory] = useState<SshConnectionRecord[]>(loadSshConnectionHistory)
@@ -75,34 +83,51 @@ export default function ProtocolConsole() {
   useEffect(() => { framesEndRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [wsFrames.length])
   useEffect(() => { setConnected(Boolean(activeSessionId)) }, [activeSessionId])
 
-  const connect = async () => {
-    setBusy(true); setError('')
+  const connect = async (confirmedFingerprint?: string) => {
+    setBusy(true); setError(''); setNotice(''); setHostKeyChallenge(null)
     try {
       if (protocol === 'ws') {
         const normalized = /^wss?:\/\//i.test(url) ? url : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${url}`
         await createSession('ws', { url: normalized, mode: wsMode, heartbeatMs: Number(heartbeatMs) || 0, heartbeatMessage, heartbeatResponse, showHeartbeat, proxy: toProxyPayload(proxyState) })
       } else {
         const proxy = toProxyPayload(proxyState)
-        let successfulFingerprint = hostKeyFingerprint
+        const manual = hostKeyFingerprint.trim()
+        // 手填指纹时启用严格校验：不匹配即拒绝，不用服务端指纹覆盖手填值。
+        const strict = manual !== '' && !confirmedFingerprint
+        const known = findKnownFingerprint(host, Number(port)) ?? ''
+        const initialFingerprint = confirmedFingerprint ?? manual ?? known
+        let effectiveFingerprint = initialFingerprint
         const sshConfig = (fp: string) => ({
           host, port: Number(port), username, password, hostKeyFingerprint: fp, proxy,
         })
         try {
-          await createSession('ssh', sshConfig(hostKeyFingerprint))
+          await createSession('ssh', sshConfig(initialFingerprint))
         } catch (e) {
-          // TOFU：首次连接（指纹为空）或服务器指纹变更时，后端报错并附带真实指纹，
-          // 自动记录后重试一次，无需用户手动复制粘贴。
           const msg = e instanceof Error ? e.message : String(e)
-          const m = msg.match(/(首次连接请核对并填写 SSH 主机指纹：|SSH 主机指纹不匹配；当前指纹：)\s*(SHA256:[A-Za-z0-9+/=]+)/)
-          if (!m) throw e
-          successfulFingerprint = m[2]
-          setHostKeyFingerprint(successfulFingerprint)
-          await createSession('ssh', sshConfig(successfulFingerprint))
+          const challenge = parseHostKeyChallenge(msg)
+          if (strict || !challenge) throw e
+          if (challenge.kind === 'first') {
+            // 首次连接自动信任并记录真实指纹，界面提示指纹供事后核对。
+            effectiveFingerprint = challenge.actual
+            rememberHostKey(host, Number(port), challenge.actual)
+            setNotice(`已记住主机指纹 ${challenge.actual}，可按需与服务器管理员核对`)
+            await createSession('ssh', sshConfig(challenge.actual))
+          } else {
+            // 指纹变更必须显式确认：不自动覆盖信任库、不保存连接历史。
+            setHostKeyChallenge({ ...challenge, expected: known })
+            return
+          }
+        }
+        if (confirmedFingerprint) {
+          // 仅在用户确认后连接成功时更新信任库，避免失败的连接污染记录。
+          effectiveFingerprint = confirmedFingerprint
+          rememberHostKey(host, Number(port), confirmedFingerprint)
+          setHostKeyFingerprint('')
         }
         // createSession 返回表示 TCP、SSH 握手、PTY 与 Shell 均已完成。
         const next = upsertSshConnection(connectionHistoryRef.current, {
           host, port: Number(port), username, password,
-          hostKeyFingerprint: successfulFingerprint, proxy,
+          hostKeyFingerprint: effectiveFingerprint, proxy,
         })
         connectionHistoryRef.current = next
         setConnectionHistory(next)
@@ -139,7 +164,8 @@ export default function ProtocolConsole() {
   const isProbe = protocol === 'tcp' || protocol === 'udp'
   const target = sshTarget(host, Number(port), username)
   const recordCommand = (command: string) => {
-    const next = appendSshCommand(sshHistoryRef.current, target, hostKeyFingerprint, command)
+    const fingerprint = findKnownFingerprint(host, Number(port)) ?? hostKeyFingerprint.trim()
+    const next = appendSshCommand(sshHistoryRef.current, target, fingerprint, command)
     if (next === sshHistoryRef.current) return
     sshHistoryRef.current = next
     setSshHistory(next)
@@ -167,7 +193,9 @@ export default function ProtocolConsole() {
     setPort(String(record.port))
     setUsername(record.username)
     setPassword(record.password)
-    setHostKeyFingerprint(record.hostKeyFingerprint)
+    // 历史指纹写入按目标索引的信任库；手动输入框留空以启用 TOFU 校验。
+    setHostKeyFingerprint('')
+    if (record.hostKeyFingerprint) rememberHostKey(record.host, record.port, record.hostKeyFingerprint)
     if (record.proxy) {
       proxySetters.setEnabled(true)
       proxySetters.setType(record.proxy.type)
@@ -213,7 +241,7 @@ export default function ProtocolConsole() {
       <Field label="心跳内容"><input disabled={connected} value={heartbeatMessage} onChange={e => setHeartbeatMessage(e.target.value)} className={`${inputClass} w-28`} /></Field>
       <Field label="心跳响应屏蔽文本"><input disabled={connected} value={heartbeatResponse} onChange={e => setHeartbeatResponse(e.target.value)} className={`${inputClass} w-28`} /></Field>
       {wsMode === 'shell' ? <><label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input type="checkbox" checked={wsLocalEcho} onChange={e => setWsLocalEcho(e.target.checked)} />本地回显</label><span className="flex h-9 items-center px-1 text-xs text-zinc-500">Shell 模式固定屏蔽心跳及响应</span></> : <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input disabled={connected} type="checkbox" checked={showHeartbeat} onChange={e => setShowHeartbeat(e.target.checked)} />显示心跳及响应</label>}
-      <button onClick={connected ? disconnect : connect} disabled={busy} className={primaryClass}>{connected ? '断开' : '连接'}</button>
+      <button onClick={connected ? disconnect : () => void connect()} disabled={busy} className={primaryClass}>{connected ? '断开' : '连接'}</button>
       <ProxyFields state={proxyState} setters={proxySetters} disabled={connected} summary="启用代理（WS 经 CONNECT / SOCKS5 隧道）" />
     </div> : <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-start gap-2">
@@ -224,7 +252,7 @@ export default function ProtocolConsole() {
             <Field label="端口"><input disabled={connected} type="number" min="1" max="65535" value={port} onChange={e => setPort(e.target.value)} className={`${inputClass} w-24`} /></Field>
             <Field label="用户名"><input disabled={connected} value={username} onChange={e => setUsername(e.target.value)} className={`${inputClass} w-28`} /></Field>
             <Field label="密码"><input disabled={connected} type="password" value={password} onChange={e => setPassword(e.target.value)} className={`${inputClass} w-36`} /></Field>
-            <Field label="SSH 主机指纹"><input disabled={connected} value={hostKeyFingerprint} onChange={e => setHostKeyFingerprint(e.target.value)} placeholder="SHA256:…" className={`${inputClass} w-80`} /></Field>
+            <Field label="手动指定指纹（可选，严格校验）"><input disabled={connected} value={hostKeyFingerprint} onChange={e => setHostKeyFingerprint(e.target.value)} placeholder="SHA256:…" className={`${inputClass} w-80`} /></Field>
             <ProxyFields state={proxyState} setters={proxySetters} disabled={connected} summary="启用代理（SSH 经 CONNECT / SOCKS5 隧道）" />
           </div>
         </details>
@@ -236,11 +264,23 @@ export default function ProtocolConsole() {
           onDelete={(id) => persistConnectionHistory(deleteSshConnection(connectionHistoryRef.current, id))}
           onClear={() => persistConnectionHistory([])}
         />
-        <button onClick={connected ? disconnect : connect} disabled={busy} className={primaryClass}>{connected ? '断开' : '连接 SSH'}</button>
+        <button onClick={connected ? disconnect : () => void connect()} disabled={busy} className={primaryClass}>{connected ? '断开' : '连接 SSH'}</button>
       </div>
     </div>}
 
     {error && <div className="text-xs text-red-700">{error}</div>}
+    {protocol === 'ssh' && notice && <div className="text-xs text-teal-700">{notice}</div>}
+    {protocol === 'ssh' && hostKeyChallenge && <div className="rounded border border-red-300 bg-red-50 p-3 text-xs text-red-900">
+      <div className="font-medium">SSH 主机指纹已变更，连接已停止</div>
+      <div className="mt-1">目标：{target.label}</div>
+      {hostKeyChallenge.expected && <div className="mt-1 break-all">此前信任：<code className="rounded bg-white px-1">{hostKeyChallenge.expected}</code></div>}
+      <div className="mt-1 break-all">当前指纹：<code className="rounded bg-white px-1">{hostKeyChallenge.actual}</code></div>
+      <div className="mt-1 text-red-800">若非服务器重装或管理员更换密钥，请警惕中间人攻击；请与服务器管理员核对新指纹后再继续。</div>
+      <div className="mt-2 flex gap-2">
+        <button onClick={() => setHostKeyChallenge(null)} className="h-8 rounded border border-red-300 bg-white px-3 text-xs font-medium text-red-800 hover:bg-red-100">取消</button>
+        <button onClick={() => void connect(hostKeyChallenge.actual)} className="h-8 rounded bg-red-700 px-3 text-xs font-medium text-white hover:bg-red-800">我已核对，信任新指纹并连接</button>
+      </div>
+    </div>}
     <div className={protocol === 'ws' || protocol === 'ssh' ? 'flex min-h-0 flex-1 flex-col gap-3 lg:flex-row' : 'flex min-h-0 flex-1 flex-col'}>
     <div className={`flex min-h-0 flex-1 flex-col overflow-hidden border border-zinc-200 bg-white ${protocol === 'ws' || protocol === 'ssh' ? 'lg:min-w-0 lg:flex-[2]' : ''}`}>
       <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs text-zinc-500"><span>{protocol === 'tcp' || protocol === 'udp' ? '探测结果' : connected ? '交互会话' : '会话输出'}</span><button onClick={clearStream} className="hover:text-zinc-800">清空</button></div>

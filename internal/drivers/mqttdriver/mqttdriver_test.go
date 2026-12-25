@@ -90,7 +90,7 @@ func TestAutoReconnectDefaults(t *testing.T) {
 		set     *bool
 		want    bool
 	}{
-		{"3.1", nil, false},   // 历史行为：断线即终结会话
+		{"3.1", nil, false},   // 缺省断线即终结会话
 		{"3.1.1", nil, false}, // 同上
 		{"5.0", nil, true},    // autopaho 本身就会持续重连
 		{"3.1.1", &yes, true},
@@ -221,8 +221,8 @@ func TestProxyConnectDoesNotLeakConnections(t *testing.T) {
 	t.Cleanup(func() { connectTimeout = old })
 
 	host, port, active := silentSOCKS5Proxy(t)
-	// Open 用 context.Background()：这正是修复前 CustomOpenConnectionFn
-	// 把 Background 一路传进 socks 库、导致后台 goroutine 永久挂起的场景。
+	// Open 用 context.Background()：拨号 ctx 必须自带 deadline，否则静默 socks
+	// 代理会让后台 goroutine 永久挂起、连接不释放。
 	for _, version := range []string{"3.1.1", "5.0"} {
 		for i := 0; i < 3; i++ {
 			cfg := fmt.Sprintf(`{"url":"mqtt://127.0.0.1:1883","version":%q,"proxy":{"type":"socks5h","host":%q,"port":%d}}`, version, host, port)

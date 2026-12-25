@@ -13,8 +13,8 @@ export interface ProxySetters {
   setPassword: (v: string) => void
 }
 
-// legacyFlat=true 时沿用 SSH 旧的扁平 key（ssh.proxyHost 等），兼容已保存的配置。
-// enabled 默认 false：老配置即使填过代理字段也不会再静默生效，须显式勾选。
+// legacyFlat=true 时使用 SSH 的扁平存储键（ssh.proxyHost 等），否则使用 <prefix>.proxy.<field>。
+// enabled 是代理生效开关：关闭时即使代理参数已填写也不走代理。
 export function useProxyState(keyPrefix: string, legacyFlat = false): [ProxyFormState, ProxySetters] {
   const key = (name: string) => legacyFlat
     ? `${keyPrefix}.proxy${name[0].toUpperCase()}${name.slice(1)}`

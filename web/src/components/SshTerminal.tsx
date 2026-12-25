@@ -250,7 +250,7 @@ function isTerminalReport(data: string): boolean {
 
 // 回车时按“提示符行 → 光标行”汇总整条命令：
 // - 自动换行（isWrapped）与粘贴内容里的换行都会让命令跨多行显示，
-//   旧实现只读光标所在逻辑行，粘贴带换行时会把前缀整段丢掉（历史只剩后半截）。
+//   因此按行号区间拼接，避免只读光标所在逻辑行丢失前缀。
 // - 首段需以捕获的提示符开头，截掉提示符后即命令；硬换行行直接拼接，保持原输入文本。
 function readCommandLine(terminal: Terminal, prompt: string | null, promptRow: number | null): string | null {
   if (prompt === null || promptRow === null) return null

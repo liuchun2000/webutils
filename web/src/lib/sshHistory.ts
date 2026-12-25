@@ -69,7 +69,7 @@ export function deleteSshTargetHistory(records: SshCommandRecord[], targetKey: s
   return records.filter((record) => record.targetKey !== targetKey)
 }
 
-function normalizeHost(host: string) {
+export function normalizeHost(host: string) {
   const value = host.trim().replace(/^\[|\]$/g, '')
   return value.includes(':') ? value.toLowerCase() : value.toLowerCase().replace(/\.$/, '')
 }
