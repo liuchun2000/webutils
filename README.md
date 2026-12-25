@@ -57,6 +57,26 @@ HTTP、WebSocket、SSH、TCP、MQTT 的面板均提供可选代理配置（`mqtt
 
 解压后直接运行 `webutils`（Windows 为 `webutils.exe`），无需额外依赖；可用 `shasum -a 256 -c checksums.txt` 校验下载文件。构建与发布流程见[贡献指南](CONTRIBUTING.md#发布流程)。
 
+### 脚本安装
+
+macOS / Linux：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/liuchun2000/webutils/main/install.sh | sh
+# 或下载后指定版本与安装目录（默认最新正式版、~/.local/bin）
+sh install.sh -v v0.1.0 -d ~/.local/bin
+```
+
+Windows（无需管理员权限，默认装到 `%LOCALAPPDATA%\Programs\webutils` 并加入用户 PATH）：
+
+```bat
+curl -fsSL -o install.bat https://raw.githubusercontent.com/liuchun2000/webutils/main/install.bat
+.\install.bat
+.\install.bat v0.1.0
+```
+
+两个脚本都会识别平台与架构、下载对应归档并校验 `checksums.txt` 中的 SHA-256 后安装二进制。PATH 处理不同：`install.sh` 不修改 shell 配置，安装目录不在 PATH 时只打印需要追加的 `export PATH=...` 行；`install.bat` 直接写入用户 PATH，新开终端生效。`WEBUTILS_VERSION` 与 `WEBUTILS_INSTALL_DIR` 环境变量可分别覆盖版本与安装目录（命令行参数优先）。安装后启动命令不变：`webutils -open`。
+
 ## 快速开始
 
 从源码构建需 Go 1.27.5+（版本见 `.go-version` 与 `go.mod`）与 Node 20+。

@@ -8,6 +8,7 @@
 
 - 英文 README（`README.en.md`）、界面截图、WS RPC 客户端示例（`examples/ws-rpc.mjs`、`docs/rpc-examples.md`）以及 FAQ 与路线图。
 - 社区治理文件：`CODE_OF_CONDUCT.md`、Issue 表单（缺陷报告 / 功能建议）与 PR 模板；`SECURITY.md` 漏洞报告改为私有披露流程。
+- 安装脚本 `install.sh`（macOS / Linux）与 `install.bat`（Windows）：自动识别平台与架构、下载最新正式版或指定版本、校验 SHA-256、安装到用户目录并处理 PATH。
 
 ## [0.1.0] - 2026-12-25
 

@@ -32,6 +32,26 @@ Official builds are published on [GitHub Releases](https://github.com/liuchun200
 
 Extract and run `webutils` (`webutils.exe` on Windows); no runtime dependencies. Verify downloads with `shasum -a 256 -c checksums.txt`.
 
+### Install scripts
+
+macOS / Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/liuchun2000/webutils/main/install.sh | sh
+# or download it and pass a version / install directory (defaults: latest stable, ~/.local/bin)
+sh install.sh -v v0.1.0 -d ~/.local/bin
+```
+
+Windows (no admin rights required; installs to `%LOCALAPPDATA%\Programs\webutils` and adds it to the user PATH):
+
+```bat
+curl -fsSL -o install.bat https://raw.githubusercontent.com/liuchun2000/webutils/main/install.bat
+.\install.bat
+.\install.bat v0.1.0
+```
+
+Both scripts detect platform and architecture, download the matching archive, verify its SHA-256 against `checksums.txt`, and install the binary. PATH handling differs: `install.sh` never edits shell profiles and only prints the `export PATH=...` line to add when the directory is not on PATH; `install.bat` appends the directory to the user PATH, which takes effect in new terminals. The `WEBUTILS_VERSION` and `WEBUTILS_INSTALL_DIR` environment variables override the version and install directory (command-line arguments win). The start command is unchanged: `webutils -open`.
+
 ## Quick start
 
 Building from source requires Go 1.27.5+ (see `.go-version` and `go.mod`) and Node 20+.
