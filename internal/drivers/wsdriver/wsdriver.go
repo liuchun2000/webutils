@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -77,9 +76,10 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	}
 	if cfg.Mode == "shell" {
 		cfg.ShowHeartbeat = false
-		if cfg.HeartbeatResponse == "" {
-			cfg.HeartbeatResponse = "pong"
-		}
+	}
+	// 未单独指定响应文本时，心跳按原样回显处理。
+	if cfg.HeartbeatResponse == "" {
+		cfg.HeartbeatResponse = cfg.HeartbeatMessage
 	}
 	header := http.Header{}
 	for k, v := range cfg.Headers {
@@ -99,7 +99,7 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{id: id, c: conn, emit: emit, cfg: cfg, done: make(chan struct{})}
+	s := &Session{id: id, c: conn, emit: emit, cfg: cfg, done: make(chan struct{}), pendingResponses: make(map[string]int)}
 	go s.readLoop()
 	if cfg.HeartbeatMs > 0 {
 		go s.heartbeatLoop()
@@ -108,15 +108,16 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 }
 
 type Session struct {
-	id                string
-	c                 *websocket.Conn
-	emit              session.EventHandler
-	cfg               Config
-	done              chan struct{}
-	once              sync.Once
-	closeEmitOnce     sync.Once
-	writeMu           sync.Mutex
-	pendingHeartbeats atomic.Int64
+	id               string
+	c                *websocket.Conn
+	emit             session.EventHandler
+	cfg              Config
+	done             chan struct{}
+	once             sync.Once
+	closeEmitOnce    sync.Once
+	writeMu          sync.Mutex
+	pendingMu        sync.Mutex
+	pendingResponses map[string]int // 已发心跳期望的响应文本 -> 待匹配数量
 }
 
 func (s *Session) ID() string     { return s.id }
@@ -131,7 +132,7 @@ func (s *Session) Send(_ context.Context, raw json.RawMessage) error {
 	if err := s.write(p.Message); err != nil {
 		return err
 	}
-	s.emitFrame("out", []byte(p.Message), websocket.TextMessage, isHeartbeatMessage(s.cfg, websocket.TextMessage, []byte(p.Message)))
+	s.emitFrame("out", []byte(p.Message), websocket.TextMessage, false)
 	s.emitEvent("message", "out", map[string]any{"message": p.Message, "heartbeat": false})
 	return nil
 }
@@ -147,53 +148,33 @@ func (s *Session) readLoop() {
 			s.failConnection(err)
 			return
 		}
-		s.emitFrame("in", b, kind, isHeartbeatMessage(s.cfg, kind, b))
-		if s.cfg.Mode == "shell" {
-			if suppressShellControlMessage(s.cfg, kind, b) {
-				continue
-			}
-		} else if !s.cfg.ShowHeartbeat {
-			message := string(b)
-			if kind == websocket.TextMessage && (s.cfg.HeartbeatMessage == message || s.cfg.HeartbeatResponse == message) && s.consumePendingHeartbeat() {
-				continue
-			}
+		heartbeat := s.consumePendingHeartbeat(kind, b)
+		s.emitFrame("in", b, kind, heartbeat)
+		if heartbeat && !s.cfg.ShowHeartbeat {
+			continue
+		}
+		if s.cfg.Mode == "shell" && isShellControlMessage(kind, b) {
+			continue
 		}
 		s.emitEvent("message", "in", map[string]any{"message": string(b), "binary": kind == websocket.BinaryMessage})
 	}
 }
 
-func suppressShellControlMessage(cfg Config, kind int, data []byte) bool {
+// isShellControlMessage 只屏蔽终端控制帧；业务文本（含 ping/pong 等内容）
+// 一律交给终端输出，心跳响应由 pendingResponses 单独匹配。
+func isShellControlMessage(kind int, data []byte) bool {
 	if kind != websocket.TextMessage {
 		return false
-	}
-	return isShellControlMessage(cfg, string(data))
-}
-
-func isHeartbeatMessage(cfg Config, kind int, data []byte) bool {
-	if kind != websocket.TextMessage {
-		return false
-	}
-	message := string(data)
-	return message == cfg.HeartbeatMessage || message == cfg.HeartbeatResponse || message == "ping" || message == "pong"
-}
-
-func isShellControlMessage(cfg Config, message string) bool {
-	if message == cfg.HeartbeatMessage || message == cfg.HeartbeatResponse || message == "ping" || message == "pong" {
-		return true
 	}
 	var control struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal([]byte(message), &control); err != nil {
+	if err := json.Unmarshal(data, &control); err != nil {
 		return false
 	}
-	switch strings.ToLower(control.Type) {
-	case "resize", "ping", "pong", "heartbeat", "heartbeat_response", "heartbeat-response":
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(control.Type, "resize")
 }
+
 func (s *Session) heartbeatLoop() {
 	t := time.NewTicker(time.Duration(s.cfg.HeartbeatMs) * time.Millisecond)
 	defer t.Stop()
@@ -202,13 +183,9 @@ func (s *Session) heartbeatLoop() {
 		case <-s.done:
 			return
 		case <-t.C:
-			if !s.cfg.ShowHeartbeat {
-				s.pendingHeartbeats.Add(1)
-			}
+			s.addPendingHeartbeat(s.cfg.HeartbeatResponse)
 			if err := s.write(s.cfg.HeartbeatMessage); err != nil {
-				if !s.cfg.ShowHeartbeat {
-					s.pendingHeartbeats.Add(-1)
-				}
+				s.consumePendingHeartbeat(websocket.TextMessage, []byte(s.cfg.HeartbeatResponse))
 				// 写失败说明连接已经不可用：与读端断开同样处理，否则只剩读端
 				// 静默卡死时（半开连接）前端永远等不到 close。
 				s.failConnection(err)
@@ -222,13 +199,32 @@ func (s *Session) heartbeatLoop() {
 	}
 }
 
-func (s *Session) consumePendingHeartbeat() bool {
-	for pending := s.pendingHeartbeats.Load(); pending > 0; pending = s.pendingHeartbeats.Load() {
-		if s.pendingHeartbeats.CompareAndSwap(pending, pending-1) {
-			return true
-		}
+func (s *Session) addPendingHeartbeat(response string) {
+	if response == "" {
+		return
 	}
-	return false
+	s.pendingMu.Lock()
+	s.pendingResponses[response]++
+	s.pendingMu.Unlock()
+}
+
+// consumePendingHeartbeat 仅消费与已发心跳期望响应一致的文本帧，
+// 避免按字面值一刀切吞掉业务消息。
+func (s *Session) consumePendingHeartbeat(kind int, data []byte) bool {
+	if kind != websocket.TextMessage || len(data) == 0 {
+		return false
+	}
+	key := string(data)
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.pendingResponses[key] <= 0 {
+		return false
+	}
+	s.pendingResponses[key]--
+	if s.pendingResponses[key] == 0 {
+		delete(s.pendingResponses, key)
+	}
+	return true
 }
 
 // failConnection 处理「连接已不可用」：主动 Close 时静默退出；被动断开
@@ -266,12 +262,12 @@ func (s *Session) emitFrame(dir string, payload []byte, kind int, heartbeat bool
 		"bytes":     len(payload),
 		"binary":    kind == websocket.BinaryMessage,
 		"heartbeat": heartbeat,
-		"control":   kind == websocket.TextMessage && isShellControlMessage(s.cfg, message),
+		"control":   isShellControlMessage(kind, payload),
 	}
 	if kind == websocket.BinaryMessage {
 		data["base64"] = base64.StdEncoding.EncodeToString(payload)
 	}
-	s.emitEvent("frame", dir, data)
+	s.emitEvent(session.EventFrame, dir, data)
 }
 func (s *Session) Close() error {
 	var err error

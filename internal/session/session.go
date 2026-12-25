@@ -16,6 +16,7 @@ import (
 const (
 	EventOpen    = "open"
 	EventMessage = "message"
+	EventFrame   = "frame"
 	EventError   = "error"
 	EventClose   = "close"
 )

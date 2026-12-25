@@ -20,13 +20,25 @@ export default function ResponsePanel({
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-3 py-2">
+        {resp.finalUrl && (
+          <div className="mb-2 truncate text-xs text-zinc-500" title={resp.finalUrl}>
+            最终 URL：<span className="font-mono">{resp.finalUrl}</span>
+          </div>
+        )}
         <div className="mb-2 text-xs text-zinc-500">Headers</div>
         <pre className="mb-3 whitespace-pre-wrap font-mono text-xs text-zinc-600">
           {Object.entries(resp.headers)
             .map(([k, v]) => `${k}: ${v}`)
             .join('\n')}
         </pre>
-        <div className="mb-1 text-xs text-zinc-500">Body</div>
+        <div className="mb-1 flex items-center gap-2 text-xs text-zinc-500">
+          <span>Body</span>
+          {resp.truncated && (
+            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">
+              响应体超过 4MB，已截断
+            </span>
+          )}
+        </div>
         <pre className="whitespace-pre-wrap font-mono text-xs text-zinc-800">
           {formatBody(resp.body)}
         </pre>

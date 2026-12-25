@@ -174,7 +174,7 @@ func (s *Session) Send(ctx context.Context, raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return err
 	}
-	if p.Topic == "" && p.Action != "disconnect" {
+	if p.Topic == "" {
 		return fmt.Errorf("topic 不能为空")
 	}
 	switch strings.ToLower(p.Action) {

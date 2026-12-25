@@ -143,15 +143,171 @@ func TestConfiguredResponseIsNotHiddenWithoutHeartbeat(t *testing.T) {
 }
 
 func TestShellSuppressesControlFramesButKeepsTerminalOutput(t *testing.T) {
-	cfg := Config{Mode: "shell", HeartbeatMessage: "ping", HeartbeatResponse: "pong"}
-	for _, message := range []string{"ping", "pong", `{"type":"resize","cols":90,"rows":24}`, `{"type":"ping"}`} {
-		if !suppressShellControlMessage(cfg, websocket.TextMessage, []byte(message)) {
-			t.Errorf("control message was not suppressed: %q", message)
+	if !isShellControlMessage(websocket.TextMessage, []byte(`{"type":"resize","cols":90,"rows":24}`)) {
+		t.Error("resize control frame was not suppressed")
+	}
+	for _, message := range []string{"ping", "pong", `{"type":"ping"}`, `{"type":"pong"}`, `{"type":"heartbeat"}`} {
+		if isShellControlMessage(websocket.TextMessage, []byte(message)) {
+			t.Errorf("terminal output was suppressed: %q", message)
 		}
 	}
 	terminalOutput := "\x1b]0;root@host: ~\aroot@host:~# "
-	if suppressShellControlMessage(cfg, websocket.TextMessage, []byte(terminalOutput)) {
+	if isShellControlMessage(websocket.TextMessage, []byte(terminalOutput)) {
 		t.Fatal("terminal output was suppressed")
+	}
+	if isShellControlMessage(websocket.BinaryMessage, []byte(`{"type":"resize"}`)) {
+		t.Fatal("binary frame was treated as control message")
+	}
+}
+
+func TestPendingHeartbeatMatchesExpectedResponseOnly(t *testing.T) {
+	s := &Session{pendingResponses: make(map[string]int)}
+	if s.consumePendingHeartbeat(websocket.TextMessage, []byte("pong")) {
+		t.Fatal("consumed response with no pending heartbeat")
+	}
+	s.addPendingHeartbeat("")
+	if s.consumePendingHeartbeat(websocket.TextMessage, []byte("")) {
+		t.Fatal("empty response text was recorded")
+	}
+	s.addPendingHeartbeat("pong")
+	s.addPendingHeartbeat("pong")
+	if s.consumePendingHeartbeat(websocket.TextMessage, []byte("ping")) {
+		t.Fatal("consumed a different text as heartbeat response")
+	}
+	if s.consumePendingHeartbeat(websocket.BinaryMessage, []byte("pong")) {
+		t.Fatal("consumed a binary frame as heartbeat response")
+	}
+	if !s.consumePendingHeartbeat(websocket.TextMessage, []byte("pong")) {
+		t.Fatal("expected response was not consumed")
+	}
+	if !s.consumePendingHeartbeat(websocket.TextMessage, []byte("pong")) {
+		t.Fatal("second pending response was not consumed")
+	}
+	if s.consumePendingHeartbeat(websocket.TextMessage, []byte("pong")) {
+		t.Fatal("pending response was not cleared")
+	}
+}
+
+func TestManualSendPingIsNotMarkedHeartbeat(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			kind, data, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			if err = c.WriteMessage(kind, data); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	events := make(chan session.Event, 8)
+	config, _ := json.Marshal(Config{URL: "ws" + strings.TrimPrefix(server.URL, "http")})
+	s, err := New().Open(context.Background(), "ws-test", config, func(e session.Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Send(context.Background(), json.RawMessage(`{"message":"ping"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		select {
+		case e := <-events:
+			var d map[string]any
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			if d["heartbeat"] != false {
+				t.Fatalf("manual send or echoed business message marked as heartbeat: %s %v", e.Type, d)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("expected out frame, out message and in events")
+		}
+	}
+}
+
+func TestHeartbeatSuppressesOnlyMatchingResponse(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		// 心跳发出前服务端主动推一条同内容的业务消息，不应被屏蔽。
+		if err := c.WriteMessage(websocket.TextMessage, []byte("pong")); err != nil {
+			return
+		}
+		for {
+			kind, data, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			if string(data) == "ping" {
+				if err := c.WriteMessage(kind, []byte("pong")); err != nil {
+					return
+				}
+			}
+		}
+	}))
+	defer server.Close()
+	events := make(chan session.Event, 64)
+	config, _ := json.Marshal(Config{
+		URL:               "ws" + strings.TrimPrefix(server.URL, "http"),
+		HeartbeatMs:       200,
+		HeartbeatMessage:  "ping",
+		HeartbeatResponse: "pong",
+		ShowHeartbeat:     false,
+	})
+	s, err := New().Open(context.Background(), "ws-test", config, func(e session.Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var messageIndexes []int
+	firstHeartbeatFrame := -1
+	heartbeatInFrames := 0
+	idx := 0
+	timeout := time.After(700 * time.Millisecond)
+loop:
+	for {
+		select {
+		case e := <-events:
+			if e.Type == session.EventMessage {
+				messageIndexes = append(messageIndexes, idx)
+			} else if e.Type == session.EventFrame && e.Direction == "in" {
+				var d map[string]any
+				if err := json.Unmarshal(e.Data, &d); err != nil {
+					t.Fatal(err)
+				}
+				if d["heartbeat"] == true {
+					heartbeatInFrames++
+					if firstHeartbeatFrame < 0 {
+						firstHeartbeatFrame = idx
+					}
+				}
+			}
+			idx++
+		case <-timeout:
+			break loop
+		}
+	}
+	if heartbeatInFrames == 0 {
+		t.Fatal("heartbeat response was not recorded as a frame")
+	}
+	if len(messageIndexes) != 1 {
+		t.Fatalf("got %d message events, want only the business pong", len(messageIndexes))
+	}
+	if messageIndexes[0] >= firstHeartbeatFrame {
+		t.Fatal("business pong was not delivered before the heartbeat response")
 	}
 }
 
