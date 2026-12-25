@@ -39,6 +39,8 @@ HTTP、WebSocket、SSH、TCP、MQTT 的面板均提供可选代理配置（`mqtt
 
 ## 快速开始
 
+从源码构建需 Go 1.27.5+（版本见 `.go-version` 与 `go.mod`）与 Node 20+。
+
 ```bash
 make run           # 开发运行（需先 make web 构建前端一次）
 make dev-web       # 前端热更新（Vite，/api 与 /ws 自动代理到 127.0.0.1:8421）

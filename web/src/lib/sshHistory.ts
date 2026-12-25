@@ -22,11 +22,19 @@ export function sshTarget(host: string, port: number, username: string) {
   }
 }
 
-export function loadSshHistory(): SshCommandRecord[] {
+export function parseSshHistory(source: string | null): SshCommandRecord[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')
+    const parsed: unknown = JSON.parse(source ?? '[]')
     if (!Array.isArray(parsed)) return []
     return parsed.filter(isRecord).slice(0, MAX_RECORDS)
+  } catch {
+    return []
+  }
+}
+
+export function loadSshHistory(): SshCommandRecord[] {
+  try {
+    return parseSshHistory(localStorage.getItem(STORAGE_KEY))
   } catch {
     return []
   }
