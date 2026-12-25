@@ -32,7 +32,7 @@ webutils 是**本地个人使用**的网络调试工具，以单二进制方式�
 
 如发现影响本机使用安全的真实缺陷（例如本地服务被执行任意系统命令、越界访问本地文件等），请**不要提交公开 GitHub Issue、Discussion 或 PR**，按以下私有渠道报告：
 
-1. **首选：GitHub 私有漏洞报告** —— 打开仓库 Security 标签页 → Report a vulnerability，提交私有 Security Advisory（若入口未显示，请先在仓库 Settings → General → Security 中启用 Private vulnerability reporting）。
+1. **首选：GitHub 私有漏洞报告** —— 打开仓库 **Security and quality** 标签 → **Report a vulnerability**，提交私有报告（也可直接访问 <https://github.com/liuchun2000/webutils/security/advisories/new>）。本仓库已启用该功能；如需维护者复查开关，路径为仓库 **Settings → Security and quality → Advanced Security → Private vulnerability reporting**。
 2. **备选：邮件联系维护者** —— `liuchun2000@aliyun.com`，主题请注明「webutils security」。
 
 报告建议包含：
