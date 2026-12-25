@@ -111,10 +111,36 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 
 ## 测试
 
+本地运行测试需 Go 1.27.5+（版本见 `.go-version` 与 `go.mod`）与 Node 20+。
+
+### 后端单元测试
+
 ```bash
-go test ./...                                        # 驱动、网关、服务与会话层单元测试
-cd web && npm test                                   # 前端事件归约单元测试（vitest）
-go run ./cmd/e2etest -url ws://127.0.0.1:8421/ws     # WS RPC 端到端冒烟，需服务已运行
+go test ./cmd/... ./internal/... .                                                        # 驱动、网关、服务与会话层单元测试
+go test -race ./cmd/... ./internal/... .                                                  # 竞态检测（可选）
+go test -coverprofile=coverage.out ./cmd/... ./internal/... . && go tool cover -func=coverage.out | tail -1  # 覆盖率报告
 ```
 
-`cmd/e2etest` 默认连接 `ws://127.0.0.1:8421/ws`，可用 `-url` 指定其他地址，HTTP 闭环目标地址会从 WS 地址自动推导。
+这里显式列出包而非 `./...`：安装前端依赖后 `web/node_modules` 内含第三方 Go 文件，显式列包可避免被扫描，且与 CI 保持一致。
+
+### 前端检查与单元测试
+
+```bash
+cd web
+npm ci            # 按 package-lock.json 安装依赖
+npm run lint      # ESLint（推荐规则全量启用，存量违规以 warn 提示）
+npm test          # vitest 单元测试
+npm run build     # TypeScript 类型检查与 Vite 构建
+```
+
+### WS RPC 端到端冒烟
+
+`cmd/e2etest` 使用与服务端相同的 WS 协议栈，依次执行 `ping` → `info` → 创建 HTTP 会话 → 请求 `/api/info` → 等待响应事件，需先启动服务：
+
+```bash
+make build                                        # 构建内嵌前端的 bin/webutils
+./bin/webutils -port 18421                        # 终端 A：启动服务（默认 8421）
+go run ./cmd/e2etest -url ws://127.0.0.1:18421/ws # 终端 B：输出 E2E PASS 即通过
+```
+
+`cmd/e2etest` 默认连接 `ws://127.0.0.1:8421/ws`，可用 `-url` 指定其他地址，HTTP 闭环目标地址会从 WS 地址自动推导。CI 在 push 与 PR 时执行上述检查、跨平台原生矩阵与 `govulncheck`，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。

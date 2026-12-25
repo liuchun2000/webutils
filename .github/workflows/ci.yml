@@ -5,8 +5,102 @@ on:
     branches: [main, dev]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  go-matrix:
+    name: Go (${{ matrix.os }}/${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            runner: ubuntu-latest
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - os: darwin
+            arch: amd64
+            runner: macos-15-intel
+          - os: darwin
+            arch: arm64
+            runner: macos-latest
+          - os: windows
+            arch: amd64
+            runner: windows-latest
+          - os: windows
+            arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .go-version
+          cache: true
+
+      # gofmt 是平台无关的文本检查，在 linux/amd64 执行一次即可，避免 Windows 行尾与 shell 差异
+      - name: Check formatting
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        run: test -z "$(gofmt -l .)"
+
+      - name: Vet
+        run: go vet ./cmd/... ./internal/... .
+
+      - name: Test with coverage
+        # 显式列出包，避免前端 node_modules 中自带的 Go 文件被 ./... 扫入
+        run: go test -coverprofile=coverage.out ./cmd/... ./internal/... .
+
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out | tail -1
+
+      - name: Upload coverage report
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage
+          path: coverage.out
+          if-no-files-found: error
+
+      - name: Build binary
+        run: go build ./cmd/... ./internal/... .
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Lint
+        working-directory: web
+        run: npm run lint
+
+      - name: Build and test
+        working-directory: web
+        run: npm run build && npm test
+
+  e2e:
+    name: E2E smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,24 +109,42 @@ jobs:
         with:
           go-version-file: .go-version
 
-      - name: Check formatting
-        run: test -z "$(gofmt -l .)"
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Test
-        run: go test ./...
-
       - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Build and test frontend
+      - name: Build frontend
         working-directory: web
-        run: npm ci && npm run build && npm test
+        run: npm ci && npm run build
 
       - name: Build binary
-        run: go build ./...
+        run: go build -o bin/webutils ./cmd/webutils
+
+      - name: Start server and run WS RPC smoke
+        run: |
+          ./bin/webutils -host 127.0.0.1 -port 18421 > webutils-e2e.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:18421/api/info > /dev/null; then
+              break
+            fi
+            sleep 0.2
+          done
+          curl -fsS http://127.0.0.1:18421/api/info
+          echo
+          go run ./cmd/e2etest -url ws://127.0.0.1:18421/ws
+
+      - name: Server log
+        if: failure()
+        run: cat webutils-e2e.log
+
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: golang/govulncheck-action@v1
+        with:
+          go-version-file: .go-version

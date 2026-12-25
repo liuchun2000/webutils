@@ -1,6 +1,7 @@
 bin/
 # 编译产物
 /webutils
+coverage.out
 .idea/
 web/node_modules/
 web/dist/*
