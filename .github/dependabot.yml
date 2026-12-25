@@ -11,6 +11,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # @xterm/xterm 6.0.0 的预压缩 ESM 经 Vite 二次压缩会破坏 InputHandler 闭包（上游 #5800），
+    # 导致 vi 插入模式输出丢失；@xterm/addon-fit 0.11.0 与之配套降级，故一并忽略。
+    ignore:
+      - dependency-name: "@xterm/xterm"
+        versions: ["6.x"]
+      - dependency-name: "@xterm/addon-fit"
+        versions: ["0.11.x"]
 
   - package-ecosystem: github-actions
     directory: /
