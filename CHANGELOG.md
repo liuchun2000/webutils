@@ -4,6 +4,10 @@
 
 ## [未发布]
 
+### 新增
+
+- 英文 README（`README.en.md`）、界面截图、WS RPC 客户端示例（`examples/ws-rpc.mjs`、`docs/rpc-examples.md`）以及 FAQ 与路线图。
+
 ## [0.1.0] - 2026-12-25
 
 首个正式发布版本，提供内嵌前端的单文件二进制与六平台发布包。

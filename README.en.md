@@ -1,0 +1,101 @@
+# webutils
+
+[中文](README.md) | **English**
+
+A local network utility suite: a single binary serving a local Web UI. All protocol connections are initiated by the local service, so your traffic and credentials stay on your machine.
+
+## Features
+
+- No login: start the binary and open `http://localhost:8421/` in your browser.
+- Six pluggable protocol drivers: HTTP/HTTPS, TCP, UDP, WebSocket (`ws`/`wss`), SSH, and MQTT 3.1 / 3.1.1 / 5.0.
+- Optional proxies (`socks5h`, `socks5`, `http` CONNECT, `https` CONNECT) for HTTP, WS, SSH, TCP and MQTT. UDP is direct-only.
+- HTTP console auto-fills from pasted `curl`, `fetch` / Node.js `fetch`, and PowerShell commands; shows final URL, headers, body, and a truncation notice when the response exceeds 4 MB.
+- SSH supports password, PEM/OpenSSH private key (optionally passphrase-protected), and local `ssh-agent`; host keys use TOFU with a server-side trust store and change blocking.
+- WebSocket supports text and binary (Base64) frames, configurable heartbeat, and a frame log; MQTT supports subscriptions, QoS, retained messages, wills, and subscription recovery after automatic reconnect.
+- Command history, connection history, saved panel parameters, and persistent connection status bars for long-lived sessions.
+
+## Screenshots
+
+| HTTP request / response | SSH terminal | WebSocket console |
+| --- | --- | --- |
+| ![HTTP console](docs/screenshots/http-request.png) | ![SSH terminal](docs/screenshots/ssh-terminal.png) | ![WebSocket console](docs/screenshots/ws-console.png) |
+
+## Download
+
+Official builds are published on [GitHub Releases](https://github.com/liuchun2000/webutils/releases) with a `checksums.txt` file:
+
+| Platform | Architecture | Archive |
+| --- | --- | --- |
+| Linux | amd64 / arm64 | `.tar.gz` |
+| macOS | amd64 / arm64 | `.tar.gz` |
+| Windows | amd64 / arm64 | `.zip` |
+
+Extract and run `webutils` (`webutils.exe` on Windows); no runtime dependencies. Verify downloads with `shasum -a 256 -c checksums.txt`.
+
+## Quick start
+
+Building from source requires Go 1.27.5+ (see `.go-version` and `go.mod`) and Node 20+.
+
+```bash
+make web           # build the frontend into web/dist
+make run           # go run ./cmd/webutils -open
+make build         # build a single binary with the embedded frontend: bin/webutils
+make build VERSION=1.0.0    # inject the version returned by /api/info and WS info
+./bin/webutils -open        # default port 8421
+./bin/webutils -port 9000 -open
+WEBUTILS_PORT=9000 ./bin/webutils
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-port` | `8421` | Listen port; `WEBUTILS_PORT` is used when the flag is not set |
+| `-host` | `127.0.0.1` | Bind address; `0.0.0.0` exposes the service to your LAN and breaks the local-only privacy model |
+| `-open` | `false` | Open the browser after starting |
+
+## Architecture
+
+```
+Browser SPA ──ws──> Gateway ──> Session Manager ──> Protocol Drivers
+```
+
+A read-only `GET /api/info` endpoint returns `{"name":"webutils","version":"0.1.0","protocolVersion":"1","drivers":[...]}` without opening a WebSocket.
+
+- Wire protocol, method list, event envelope and limits: [RPC protocol](docs/rpc-protocol.md)
+- Runnable client example: [RPC examples](docs/rpc-examples.md) and [`examples/ws-rpc.mjs`](examples/ws-rpc.mjs)
+- Adding a driver: [Driver authoring guide](docs/driver-authoring.md)
+- Security model and intentional boundaries: [SECURITY.md](SECURITY.md)
+- Build, tests and release process: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
+
+## Testing
+
+```bash
+go test ./cmd/... ./internal/... .                     # backend unit tests
+go vet ./cmd/... ./internal/... .                      # static checks
+gofmt -l .                                             # formatting check (no output)
+cd web && npm ci && npm run lint && npm test && npm run build
+```
+
+Explicit package lists avoid picking up third-party Go files inside `web/node_modules`. CI runs a 6-platform native matrix (Linux/macOS/Windows × amd64/arm64), frontend checks, a WS RPC end-to-end smoke test (`cmd/e2etest`), and `govulncheck`. Local step-by-step instructions are in [README.md#测试](README.md#测试).
+
+## FAQ
+
+**Why is there no login or token?**
+webutils is designed for a single local user on loopback (`127.0.0.1`). Token auth and Origin checks would add friction without a real isolation boundary on a loopback interface. See [SECURITY.md](SECURITY.md) for details.
+
+**Where are credentials and SSH host keys stored?**
+Panel parameters, passwords, and histories are convenience storage in browser `localStorage` (plain text); private keys and their passphrases stay in page memory only. SSH host fingerprints are stored server-side in `~/.webutils/ssh_known_hosts.json` (mode `0600`, atomic write) and shared by browser, CLI and RPC clients. Use "清除已保存凭据" in the top bar to clear saved passwords.
+
+**How do I reset SSH host key trust?**
+Delete `~/.webutils/ssh_known_hosts.json` while the service is stopped, then restart. A changed fingerprint is blocked by default until explicitly confirmed.
+
+**Why doesn't UDP support a proxy?**
+HTTP CONNECT cannot carry UDP, and SOCKS5 UDP requires a separate UDP ASSOCIATE flow, so UDP probes always connect directly.
+
+## Roadmap
+
+- Community governance files and private vulnerability disclosure (P4-2).
+- Optional MQTT advanced parameters, UDP binary payloads, and HTTP multipart bodies.
+- Ongoing dependency maintenance and release automation improvements.
+
+Licensed under [Apache License 2.0](LICENSE).

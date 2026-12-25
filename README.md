@@ -1,5 +1,7 @@
 # webutils
 
+**中文** | [English](README.en.md)
+
 本地网络工具集：单二进制本地 Web 服务，浏览器访问即用，隐私数据不出本机。
 
 ## 特性
@@ -36,6 +38,12 @@ HTTP、WebSocket、SSH、TCP、MQTT 的面板均提供可选代理配置（`mqtt
 - 每个面板的代理都有「启用代理」勾选框：勾选后才显示并应用代理参数，取消勾选则即使参数仍保留也不走代理（回到直连 / 环境变量回退）。代理配置随会话保存；修改代理或取消勾选后下一次请求会自动重建 HTTP 会话，切换驱动或断开连接会关闭旧会话并清理内存中的会话状态。
 
 各协议面板会在当前浏览器本地记住上次使用的参数，切换协议或刷新页面后自动回填。SSH 密码按 `host:port:username` 单独记忆（连接成功时保存，切换目标或从历史连接选择时自动回填），MQTT 密码、各协议面板的代理账号密码（HTTP/WS/TCP/SSH/MQTT）、SSH 命令历史和 SSH 连接历史保存在浏览器 `localStorage`，以明文存储。命令历史最多保留 1000 条，按主机、端口和用户名分组，可搜索、单条运行或删除、多选删除以及删除整个目标；运行一次只执行一条命令，执行前需确认，当前连接目标与命令归属不一致时禁止运行。连接历史只在 SSH 完整连接成功后保存 `{主机, 端口, 用户名}`、认证方式、主机指纹与代理配置（不含密码与私钥），最多保留 50 条，可按主机、用户名、端口或备注搜索、选择回填、单条删除或清空；可在历史条目中单独填写用途备注，该备注不参与连接配置，重复连接时保留。命令只在回车时从终端屏幕读取并记录，断开时未提交的输入不保存；无法可靠识别命令行时会跳过。请勿在命令或连接历史中保存不希望留在本机浏览器的数据。HTTP Headers 和 Body 不会持久化。顶部「清除已保存凭据」会一键清除按目标记忆的 SSH 密码、MQTT 密码与各协议代理密码；SSH 主机指纹信任库保存在本地服务 `~/.webutils/ssh_known_hosts.json`（按 `host:port` 索引，不含账号密码），浏览器、CLI 与 RPC 客户端共享，清除站点数据不受影响；`ssh.knownHosts` RPC 可只读查询。旧版存于浏览器 `localStorage` 的指纹会在对应目标首次连接时自动迁移到后端。SSH 与 MQTT 连接成功后可折叠或重新展开连接参数。HTTP 会话失效时，请求会自动新建会话并重试一次；新会话不保留旧会话的 Cookie。界面日志会隐藏内部会话 ID。
+
+## 界面截图
+
+| HTTP 请求与响应 | SSH 终端 | WebSocket 控制台 |
+| --- | --- | --- |
+| ![HTTP 控制台](docs/screenshots/http-request.png) | ![SSH 终端](docs/screenshots/ssh-terminal.png) | ![WebSocket 控制台](docs/screenshots/ws-console.png) |
 
 ## 下载安装
 
@@ -97,7 +105,7 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 
 已实现的 WS 方法：`ping`、`info`、`drivers.describe`、`session.create`、`session.send`、`session.close`；未知方法返回 `ok:false` 与 `unknown method: xxx`。`drivers.describe` 返回各驱动的 config 字段描述，供外部客户端自动发现配置契约。
 
-另有一个只读 HTTP 接口 `GET /api/info`，返回 `{"name":"webutils","version":"0.1.0","protocolVersion":"1","drivers":[...]}`，`drivers` 为已注册驱动名（字母序），适合在不建 WS 连接时探活。
+另有一个只读 HTTP 接口 `GET /api/info`，返回 `{"name":"webutils","version":"0.1.0","protocolVersion":"1","drivers":[...]}`，`drivers` 为已注册驱动名（字母序），适合在不建 WS 连接时探活。外部客户端调用示例见 [RPC 示例](docs/rpc-examples.md) 与可直接运行的 [`examples/ws-rpc.mjs`](examples/ws-rpc.mjs)。
 
 ## 运行时行为
 
@@ -120,6 +128,19 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 详细契约（config / send / event 三段 JSON、代理接入、事件语义）见 [驱动开发指南](docs/driver-authoring.md)，线路协议见 [RPC 协议](docs/rpc-protocol.md)。安全边界与有意取舍见 [SECURITY.md](SECURITY.md)，贡献约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 本项目采用 [Apache License 2.0](LICENSE)。
+
+## 常见问题
+
+- **为什么不设登录与 token？** 本项目定位为本机单用户工具，默认只监听 `127.0.0.1`；在回环接口上增加鉴权与 Origin 校验不提升实际隔离边界，详见 [SECURITY.md](SECURITY.md)。
+- **凭据与 SSH 指纹保存在哪里？** 面板参数、密码与历史保存在浏览器 `localStorage`（便利存储，明文）；SSH 私钥与口令只在页面内存。SSH 指纹信任库保存在服务端 `~/.webutils/ssh_known_hosts.json`（0600 原子写），浏览器与 RPC 客户端共享；顶部「清除已保存凭据」可一键清除已保存密码。
+- **如何重置 SSH 主机信任？** 停止服务后删除 `~/.webutils/ssh_known_hosts.json` 再启动；指纹变更默认阻断，需显式确认后才更新。
+- **UDP 为什么不能走代理？** HTTP CONNECT 无法承载 UDP，SOCKS5 UDP 需要独立的 UDP ASSOCIATE 流程，故 UDP 探测固定直连。
+
+## 路线图
+
+- P4-2：社区治理文件（Issue/PR 模板、行为准则）与 SECURITY 私有漏洞披露流程。
+- 可选功能：MQTT 更多高级参数、UDP 二进制负载、HTTP multipart 请求体。
+- 持续维护：依赖升级、发布自动化与跨平台兼容改进。
 
 ## 测试
 
