@@ -49,7 +49,9 @@ jobs:
           go-version-file: .go-version
           cache: true
 
+      # gofmt 是平台无关的文本检查，在 linux/amd64 执行一次即可，避免 Windows 行尾与 shell 差异
       - name: Check formatting
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
         run: test -z "$(gofmt -l .)"
 
       - name: Vet
