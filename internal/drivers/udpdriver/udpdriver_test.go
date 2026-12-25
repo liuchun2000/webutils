@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -98,6 +99,47 @@ func TestIsPortUnreachable(t *testing.T) {
 				t.Fatalf("isPortUnreachable(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSendDialRespectsTimeoutMsWithSlowDNS(t *testing.T) {
+	old := dialer
+	dialer = &net.Dialer{Resolver: &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}}
+	t.Cleanup(func() { dialer = old })
+
+	events := make(chan session.Event, 1)
+	s, err := New().Open(context.Background(), "udp-test", nil, func(e session.Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := json.RawMessage(`{"host":"slow.invalid","port":9,"payload":"probe","timeoutMs":80}`)
+	start := time.Now()
+	if err := s.Send(context.Background(), data); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("dial did not respect timeoutMs: took %v", elapsed)
+	}
+	select {
+	case e := <-events:
+		if e.Type != session.EventError {
+			t.Fatalf("expected error event on dial timeout, got %s", e.Type)
+		}
+		var result struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(e.Data, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Status != "error" || (!strings.Contains(result.Message, "deadline exceeded") && !strings.Contains(result.Message, "timeout")) {
+			t.Fatalf("unexpected dial timeout result: %+v", result)
+		}
+	default:
+		t.Fatal("dial timeout emitted no event")
 	}
 }
 
