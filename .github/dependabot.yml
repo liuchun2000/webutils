@@ -20,6 +20,7 @@ updates:
     # - vitest 5.x：与 vite 8 配套的新主版本，随 vite 8 一同暂缓。
     # - react 19.x / react-dom 19.x / @types/react 19.x / @types/react-dom 19.x：
     #   React 与 react-dom、类型定义需成组升级并验证测试库兼容性，暂不单独升级。
+    # - @vitejs/plugin-react 6.x：peer 要求 vite ^8，需随 vite 8 一起升级。
     ignore:
       - dependency-name: "@xterm/xterm"
         versions: ["6.x"]
@@ -39,6 +40,8 @@ updates:
         versions: ["19.x"]
       - dependency-name: "@types/react-dom"
         versions: ["19.x"]
+      - dependency-name: "@vitejs/plugin-react"
+        versions: ["6.x"]
 
   - package-ecosystem: github-actions
     directory: /
