@@ -125,21 +125,37 @@ func (s *Session) Driver() string { return "ws" }
 func (s *Session) Send(_ context.Context, raw json.RawMessage) error {
 	var p struct {
 		Message string `json:"message"`
+		Binary  bool   `json:"binary"`
+		Base64  string `json:"base64"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return err
 	}
-	if err := s.write(p.Message); err != nil {
+	kind := websocket.TextMessage
+	payload := []byte(p.Message)
+	if p.Binary {
+		decoded, err := base64.StdEncoding.DecodeString(p.Base64)
+		if err != nil {
+			return fmt.Errorf("invalid base64 payload: %w", err)
+		}
+		kind = websocket.BinaryMessage
+		payload = decoded
+	}
+	if err := s.write(kind, payload); err != nil {
 		return err
 	}
-	s.emitFrame("out", []byte(p.Message), websocket.TextMessage, false)
-	s.emitEvent("message", "out", map[string]any{"message": p.Message, "heartbeat": false})
+	s.emitFrame("out", payload, kind, false)
+	data := map[string]any{"message": string(payload), "binary": kind == websocket.BinaryMessage, "heartbeat": false}
+	if kind == websocket.BinaryMessage {
+		data["base64"] = base64.StdEncoding.EncodeToString(payload)
+	}
+	s.emitEvent("message", "out", data)
 	return nil
 }
-func (s *Session) write(v string) error {
+func (s *Session) write(kind int, payload []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.c.WriteMessage(websocket.TextMessage, []byte(v))
+	return s.c.WriteMessage(kind, payload)
 }
 func (s *Session) readLoop() {
 	for {
@@ -156,7 +172,11 @@ func (s *Session) readLoop() {
 		if s.cfg.Mode == "shell" && isShellControlMessage(kind, b) {
 			continue
 		}
-		s.emitEvent("message", "in", map[string]any{"message": string(b), "binary": kind == websocket.BinaryMessage})
+		data := map[string]any{"message": string(b), "binary": kind == websocket.BinaryMessage, "heartbeat": false}
+		if kind == websocket.BinaryMessage {
+			data["base64"] = base64.StdEncoding.EncodeToString(b)
+		}
+		s.emitEvent("message", "in", data)
 	}
 }
 
@@ -184,7 +204,7 @@ func (s *Session) heartbeatLoop() {
 			return
 		case <-t.C:
 			s.addPendingHeartbeat(s.cfg.HeartbeatResponse)
-			if err := s.write(s.cfg.HeartbeatMessage); err != nil {
+			if err := s.write(websocket.TextMessage, []byte(s.cfg.HeartbeatMessage)); err != nil {
 				s.consumePendingHeartbeat(websocket.TextMessage, []byte(s.cfg.HeartbeatResponse))
 				// 写失败说明连接已经不可用：与读端断开同样处理，否则只剩读端
 				// 静默卡死时（半开连接）前端永远等不到 close。

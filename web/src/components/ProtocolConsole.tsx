@@ -5,6 +5,7 @@ import { buildSshAuthConfig, normalizeSshAuthMethod } from '../lib/sshAuthConfig
 import { EMPTY_SAVED_PASSWORDS, sshPasswordKey, updateSavedPasswords } from '../lib/sshSavedPasswords'
 import { rpc } from '../lib/rpc'
 import { toProxyPayload } from '../lib/proxy'
+import { buildWsSendPayload } from '../lib/wsSend'
 import { ProxyFields, useProxyState } from './ProxyFields'
 import ConnectionStatus from './ConnectionStatus'
 import SshCommandHistory from './SshCommandHistory'
@@ -79,6 +80,7 @@ export default function ProtocolConsole() {
   const [showHeartbeat, setShowHeartbeat] = useSavedValue('ws.showHeartbeat', false)
   const [wsLocalEcho, setWsLocalEcho] = useSavedValue('ws.localEcho', true)
   const [wsMode, setWsMode] = useSavedValue<'message' | 'shell'>('ws.mode', 'message')
+  const [wsBinary, setWsBinary] = useSavedValue('ws.binary', false)
   const [payload, setPayload] = useSavedValue(`${protocol}.payload`, '')
   const [timeoutMs, setTimeoutMs] = useSavedValue(`${protocol}.timeoutMs`, '3000')
   const [input, setInput] = useState('')
@@ -185,7 +187,9 @@ export default function ProtocolConsole() {
   }
   const send = async () => {
     if (!activeSessionId || !input) return
-    try { await sendSession(activeSessionId, { message: input }); setInput('') }
+    const built = buildWsSendPayload(input, wsBinary)
+    if (!built.ok) { setError(built.error); return }
+    try { await sendSession(activeSessionId, built.payload); setInput(''); setError('') }
     catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   const isProbe = protocol === 'tcp' || protocol === 'udp'
@@ -353,7 +357,7 @@ export default function ProtocolConsole() {
         {stream.map(item => <div key={item.id} className="whitespace-pre-wrap break-all"><span className="text-zinc-500">[{item.time}]</span>{' '}<span className={item.heartbeat ? 'text-amber-400' : item.direction === 'out' ? 'text-sky-300' : 'text-zinc-100'}>{item.text}</span></div>)}
         {stream.length === 0 && <span className="text-zinc-500">等待连接或探测</span>}<div ref={endRef} />
       </div>}
-      {protocol === 'ws' && wsMode === 'message' && <div className="flex gap-2 border-t border-zinc-200 p-2"><input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && send()} disabled={!connected} placeholder="发送消息…" className="min-w-0 flex-1 rounded border border-zinc-300 px-2 py-1.5 font-mono text-sm disabled:bg-zinc-100" /><button onClick={send} disabled={!connected || !input} className={primaryClass}>发送</button></div>}
+      {protocol === 'ws' && wsMode === 'message' && <div className="flex gap-2 border-t border-zinc-200 p-2"><label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input type="checkbox" checked={wsBinary} onChange={e => setWsBinary(e.target.checked)} />二进制</label><input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && send()} disabled={!connected} placeholder={wsBinary ? '输入 Base64 内容…' : '发送消息…'} className="min-w-0 flex-1 rounded border border-zinc-300 px-2 py-1.5 font-mono text-sm disabled:bg-zinc-100" /><button onClick={send} disabled={!connected || !input} className={primaryClass}>发送</button></div>}
     </div>
     {protocol === 'ws' && <aside className="flex min-h-[180px] flex-1 flex-col overflow-hidden border border-zinc-200 bg-white lg:min-h-0 lg:w-[360px] lg:flex-none">
       <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs text-zinc-600">

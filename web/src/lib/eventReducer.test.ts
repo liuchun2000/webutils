@@ -112,6 +112,15 @@ describe('reduceSessionEvent', () => {
     expect(ignored.frames).toHaveLength(1)
   })
 
+  it('renders binary frames and messages as base64', () => {
+    const { apply, mk } = setup('ws')
+    apply(mk('ws', 'open', 'ws-1'))
+    const framed = apply(mk('ws', 'frame', 'ws-1', { message: '', bytes: 4, binary: true, base64: 'AAEC/w==' }, 'out'))
+    expect(framed.frames[0]).toMatchObject({ text: 'base64: AAEC/w==', bytes: 4, binary: true })
+    const messaged = apply(mk('ws', 'message', 'ws-1', { message: '', binary: true, base64: 'AAEC/w==' }, 'in'))
+    expect(messaged.stream.at(-1)?.text).toBe('base64: AAEC/w==')
+  })
+
   it('handles unknown drivers without crashing', () => {
     const { apply, mk } = setup('custom')
     expect(apply(mk('custom', 'open', 'custom-1')).activeSessionId).toBe('custom-1')
