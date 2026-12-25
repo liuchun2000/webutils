@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞（私有披露）
+    url: https://github.com/liuchun2000/webutils/security/advisories/new
+    about: 请勿公开提交安全漏洞，请先按 SECURITY.md 走私有披露流程。
+  - name: 使用问题与常见问题
+    url: https://github.com/liuchun2000/webutils/blob/main/README.md#常见问题
+    about: 先查看 README 的常见问题与安全边界说明，多数使用疑问已有解答。

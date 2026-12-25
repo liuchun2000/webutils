@@ -125,7 +125,7 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 2. 在 `cmd/webutils/main.go` 注册一行
 3. 在 `web/src/drivers/registry.ts` 增加驱动声明（Console 组件、事件归约器、存储键前缀），并新建 Console 组件
 
-详细契约（config / send / event 三段 JSON、代理接入、事件语义）见 [驱动开发指南](docs/driver-authoring.md)，线路协议见 [RPC 协议](docs/rpc-protocol.md)。安全边界与有意取舍见 [SECURITY.md](SECURITY.md)，贡献约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+详细契约（config / send / event 三段 JSON、代理接入、事件语义）见 [驱动开发指南](docs/driver-authoring.md)，线路协议见 [RPC 协议](docs/rpc-protocol.md)。安全边界、有意取舍与[私有漏洞披露](SECURITY.md#私有漏洞披露)见 [SECURITY.md](SECURITY.md)，贡献约定见 [CONTRIBUTING.md](CONTRIBUTING.md)，社区规范见 [行为准则](CODE_OF_CONDUCT.md)；提交问题与 PR 请使用仓库内置模板。
 
 本项目采用 [Apache License 2.0](LICENSE)。
 
@@ -138,7 +138,6 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 
 ## 路线图
 
-- P4-2：社区治理文件（Issue/PR 模板、行为准则）与 SECURITY 私有漏洞披露流程。
 - 可选功能：MQTT 更多高级参数、UDP 二进制负载、HTTP multipart 请求体。
 - 持续维护：依赖升级、发布自动化与跨平台兼容改进。
 

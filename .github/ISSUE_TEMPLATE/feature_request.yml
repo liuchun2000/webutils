@@ -1,0 +1,51 @@
+name: 功能建议
+description: 提出新功能、协议能力或体验改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢建议！请先阅读 [README.md](https://github.com/liuchun2000/webutils/blob/main/README.md#路线图) 的路线图与 [SECURITY.md](https://github.com/liuchun2000/webutils/blob/main/SECURITY.md#定位与设计边界) 的设计边界，避免提出与「本机单用户、隐私不出本机」定位相冲突的方案。
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及范围
+      options:
+        - HTTP
+        - TCP
+        - UDP
+        - WebSocket
+        - SSH
+        - MQTT
+        - Web 界面 / 交互体验
+        - RPC 协议 / 驱动接口
+        - 构建 / CI / 发布
+        - 文档
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题或使用场景
+      description: 说明当前流程哪里不便，而不是只描述期望的实现
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的方案
+      description: 可包含界面交互、RPC 配置字段或示例命令
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+      description: 可选；包括临时绕过方式及其他实现思路
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息
+      description: 可选；参考资料、相关 Issue 或截图

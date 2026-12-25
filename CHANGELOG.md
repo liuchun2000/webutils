@@ -7,6 +7,7 @@
 ### 新增
 
 - 英文 README（`README.en.md`）、界面截图、WS RPC 客户端示例（`examples/ws-rpc.mjs`、`docs/rpc-examples.md`）以及 FAQ 与路线图。
+- 社区治理文件：`CODE_OF_CONDUCT.md`、Issue 表单（缺陷报告 / 功能建议）与 PR 模板；`SECURITY.md` 漏洞报告改为私有披露流程。
 
 ## [0.1.0] - 2026-12-25
 

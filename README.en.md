@@ -63,7 +63,8 @@ A read-only `GET /api/info` endpoint returns `{"name":"webutils","version":"0.1.
 - Wire protocol, method list, event envelope and limits: [RPC protocol](docs/rpc-protocol.md)
 - Runnable client example: [RPC examples](docs/rpc-examples.md) and [`examples/ws-rpc.mjs`](examples/ws-rpc.mjs)
 - Adding a driver: [Driver authoring guide](docs/driver-authoring.md)
-- Security model and intentional boundaries: [SECURITY.md](SECURITY.md)
+- Security model, intentional boundaries and private vulnerability disclosure: [SECURITY.md](SECURITY.md)
+- Code of conduct and issue/PR templates: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - Build, tests and release process: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
 
@@ -94,7 +95,6 @@ HTTP CONNECT cannot carry UDP, and SOCKS5 UDP requires a separate UDP ASSOCIATE 
 
 ## Roadmap
 
-- Community governance files and private vulnerability disclosure (P4-2).
 - Optional MQTT advanced parameters, UDP binary payloads, and HTTP multipart bodies.
 - Ongoing dependency maintenance and release automation improvements.
 

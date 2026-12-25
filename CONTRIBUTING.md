@@ -55,4 +55,8 @@ CI（`.github/workflows/ci.yml`）在 push 与 PR 时执行：
 
 ## 安全边界
 
-本项目定位为本地个人工具：默认只监听 `127.0.0.1`，不做鉴权与 WS Origin 校验，这是有意取舍。请勿在 PR 中添加 token 鉴权或 Origin 白名单；相关边界见 [SECURITY.md](SECURITY.md)。
+本项目定位为本地个人工具：默认只监听 `127.0.0.1`，不做鉴权与 WS Origin 校验，这是有意取舍。请勿在 PR 中添加 token 鉴权或 Origin 白名单；相关边界见 [SECURITY.md](SECURITY.md#定位与设计边界)。发现越出设计边界的真实安全缺陷时，按 [私有漏洞披露流程](SECURITY.md#私有漏洞披露) 私下报告，不要开公开 Issue。
+
+## 社区规范
+
+参与讨论与提交贡献即表示遵守 [贡献者行为准则](CODE_OF_CONDUCT.md)。提交缺陷报告、功能建议与 PR 时请使用仓库内置模板（`.github/ISSUE_TEMPLATE/` 与 `.github/PULL_REQUEST_TEMPLATE.md`），并先核对 [SECURITY.md](SECURITY.md) 的设计边界与路线图，避免重复议题。

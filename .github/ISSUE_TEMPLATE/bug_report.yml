@@ -1,0 +1,75 @@
+name: 缺陷报告
+description: 报告可复现的功能缺陷（安全漏洞请走私有披露）
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认：
+
+        - 安全漏洞请勿在此公开，按 [SECURITY.md](https://github.com/liuchun2000/webutils/blob/main/SECURITY.md#私有漏洞披露) 走私有披露流程。
+        - 请勿粘贴真实密码、token、私钥或内网地址；如有必要请脱敏。
+        - 关于「无鉴权 / 无 Origin 校验」等有意设计取舍，见 [SECURITY.md](https://github.com/liuchun2000/webutils/blob/main/SECURITY.md#定位与设计边界)。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 可从 GET /api/info 返回的 version 或 Release tag 获取
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: Go、Node 与浏览器版本（如涉及前端或本地构建）
+      placeholder: "Go 1.27.5 / Node 20 / Chrome 130"
+  - type: dropdown
+    id: driver
+    attributes:
+      label: 涉及的协议或模块
+      options:
+        - HTTP
+        - TCP
+        - UDP
+        - WebSocket
+        - SSH
+        - MQTT
+        - Web 界面 / RPC 网关
+        - 构建 / 发布
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么，与预期有何差异
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 尽量给出最小复现路径（面板参数、RPC 请求帧或命令）
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或截图
+      description: 可选；请提前脱敏凭据与内网地址
+      render: text
