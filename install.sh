@@ -104,22 +104,25 @@ curl -fsSL --connect-timeout 20 --retry 3 --retry-delay 2 --speed-limit 2048 --s
   -o "$TMP_DIR/$ASSET" "$BASE_URL/$ASSET" \
   || die "下载失败: $BASE_URL/$ASSET"
 
-# 校验 SHA-256：只挑出当前产物的那一行做校验，避免因其他平台文件未下载而报错
-if curl -fsSL --connect-timeout 20 --max-time 90 -o "$TMP_DIR/checksums.txt" "$BASE_URL/checksums.txt"; then
-  if grep -F "  $ASSET" "$TMP_DIR/checksums.txt" > "$TMP_DIR/$ASSET.sha256" && [ -s "$TMP_DIR/$ASSET.sha256" ]; then
-    echo "校验 SHA-256..."
-    if command -v sha256sum >/dev/null 2>&1; then
-      (cd "$TMP_DIR" && sha256sum -c "$ASSET.sha256" >/dev/null) || die "SHA-256 校验失败，下载文件可能损坏，请重试"
-    elif command -v shasum >/dev/null 2>&1; then
-      (cd "$TMP_DIR" && shasum -a 256 -c "$ASSET.sha256" >/dev/null) || die "SHA-256 校验失败，下载文件可能损坏，请重试"
-    else
-      echo "警告: 未找到 sha256sum/shasum，跳过校验" >&2
-    fi
-  else
-    echo "警告: checksums.txt 中未找到 ${ASSET}，跳过校验" >&2
-  fi
+# 校验 SHA-256：下载或比对失败一律中止安装（fail-closed），避免未经校验的二进制被装入。
+# 只挑出当前产物的那一行做校验，避免因其他平台文件未下载而报错。
+curl -fsSL --connect-timeout 20 --max-time 90 -o "$TMP_DIR/checksums.txt" "$BASE_URL/checksums.txt" \
+  || die "无法下载 checksums.txt，无法校验安装包，已中止"
+
+grep -F "  $ASSET" "$TMP_DIR/checksums.txt" > "$TMP_DIR/$ASSET.sha256" \
+  && [ -s "$TMP_DIR/$ASSET.sha256" ] \
+  || die "checksums.txt 中未找到 ${ASSET}，无法校验安装包，已中止"
+
+if command -v sha256sum >/dev/null 2>&1; then
+  echo "校验 SHA-256..."
+  (cd "$TMP_DIR" && sha256sum -c "$ASSET.sha256" >/dev/null) \
+    || die "SHA-256 校验失败，下载文件可能损坏或已被篡改，请重试"
+elif command -v shasum >/dev/null 2>&1; then
+  echo "校验 SHA-256..."
+  (cd "$TMP_DIR" && shasum -a 256 -c "$ASSET.sha256" >/dev/null) \
+    || die "SHA-256 校验失败，下载文件可能损坏或已被篡改，请重试"
 else
-  echo "警告: 无法下载 checksums.txt，跳过校验" >&2
+  die "未找到 sha256sum/shasum，无法校验安装包，已中止"
 fi
 
 tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR" || die "解压失败"

@@ -20,4 +20,5 @@ run:
 	go run -ldflags "$(LDFLAGS)" ./cmd/webutils -open
 
 clean:
-	rm -rf bin web/dist
+	rm -rf bin
+	find web/dist -mindepth 1 ! -name .gitkeep -delete 2>/dev/null || true

@@ -12,6 +12,7 @@
 ::   install.bat              install the latest release
 ::   install.bat v0.1.0       install a specific version (leading v is optional)
 :: Environment:
+::   WEBUTILS_VERSION         default version (argument overrides it)
 ::   WEBUTILS_INSTALL_DIR     override the install directory
 ::                            (default: %LOCALAPPDATA%\Programs\webutils)
 
@@ -81,16 +82,21 @@ set "WB_URL=%BASE_URL%/checksums.txt"
 set "WB_OUT=%CHECKSUMS%"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $env:WB_URL -OutFile $env:WB_OUT"
 if errorlevel 1 (
-  echo [webutils] Warning: could not download checksums.txt, skipping verification.
-  goto :extract
+  echo [webutils] Failed to download checksums.txt, cannot verify the archive, aborting.
+  goto :fail
 )
 
+:: Fail closed: missing entry (exit 2) and hash mismatch (exit 1) both abort the install
 echo [webutils] Verifying SHA-256 ...
 set "WB_FILE=%DOWNLOAD%"
 set "WB_SUMS=%CHECKSUMS%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $h=(Get-FileHash -Algorithm SHA256 -LiteralPath $env:WB_FILE).Hash.ToLower(); $name=Split-Path -Leaf $env:WB_FILE; $want=''; foreach($l in Get-Content -LiteralPath $env:WB_SUMS){ $p=$l -split '\s+',2; if($p.Count -eq 2 -and $p[1].Trim() -eq $name){ $want=$p[0].ToLower() } }; if($want -ne $h){ exit 1 }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $h=(Get-FileHash -Algorithm SHA256 -LiteralPath $env:WB_FILE).Hash.ToLower(); $name=Split-Path -Leaf $env:WB_FILE; $want=''; foreach($l in Get-Content -LiteralPath $env:WB_SUMS){ $p=$l -split '\s+',2; if($p.Count -eq 2 -and $p[1].Trim() -eq $name){ $want=$p[0].ToLower() } }; if(-not $want){ exit 2 }; if($want -ne $h){ exit 1 }"
+if errorlevel 2 (
+  echo [webutils] checksums.txt has no entry for !ASSET!, cannot verify the archive, aborting.
+  goto :fail
+)
 if errorlevel 1 (
-  echo [webutils] SHA-256 mismatch: the downloaded file may be corrupted, aborting.
+  echo [webutils] SHA-256 mismatch: the downloaded file may be corrupted or tampered with, aborting.
   goto :fail
 )
 
@@ -143,5 +149,6 @@ exit /b 1
 echo Usage: install.bat [version]
 echo   version   release tag to install, e.g. v0.1.0 (default: latest release)
 echo Environment:
+echo   WEBUTILS_VERSION       default version ^(argument overrides it^)
 echo   WEBUTILS_INSTALL_DIR   install directory (default: %%LOCALAPPDATA%%\Programs\webutils)
 exit /b 0
