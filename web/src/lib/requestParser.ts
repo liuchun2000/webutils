@@ -98,7 +98,10 @@ function shellTokens(source: string): string[] {
       else token += c
     } else if (c === '"' || c === "'") quote = c
     else if (/\s/.test(c)) {
-      if (token) result.push(token), token = ''
+      if (token) {
+        result.push(token)
+        token = ''
+      }
     } else token += c
   }
   if (token) result.push(token)
@@ -116,7 +119,7 @@ function readString(value: string): string {
 
 function property(source: string, key: string): string {
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const match = new RegExp(`(?:^|[,\\s])(?:['\"]?${escaped}['\"]?)\\s*:\\s*`, 'i').exec(source)
+  const match = new RegExp(`(?:^|[,\\s])(?:['"]?${escaped}['"]?)\\s*:\\s*`, 'i').exec(source)
   if (!match) return ''
   const value = source.slice(match.index + match[0].length).trimStart()
   if (value.startsWith('{')) return value.slice(0, matching(value, 0, '{', '}') + 1)

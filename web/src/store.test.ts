@@ -8,7 +8,7 @@ type Status = 'connecting' | 'open' | 'closed'
 
 interface FakeRpc {
   calls: { method: string; params: unknown }[]
-  handlers: Map<string, (params: any) => unknown | Promise<unknown>>
+  handlers: Map<string, (params: unknown) => unknown | Promise<unknown>>
   connect: ReturnType<typeof vi.fn>
   call: ReturnType<typeof vi.fn>
   emitStatus: (status: Status) => void
@@ -18,7 +18,7 @@ interface FakeRpc {
 function createFakeRpc(): FakeRpc {
   const statusListeners = new Set<(s: Status) => void>()
   const eventListeners = new Set<(e: SessionEvent) => void>()
-  const handlers = new Map<string, (params: any) => unknown | Promise<unknown>>([
+  const handlers = new Map<string, (params: unknown) => unknown | Promise<unknown>>([
     ['info', () => ({ version: '0.1.0', drivers: ['http', 'tcp'] })],
     ['session.create', () => ({ sessionId: 'http-1' })],
     ['session.send', () => ({ sent: true })],
@@ -38,7 +38,7 @@ function createFakeRpc(): FakeRpc {
       } catch (err) {
         // 与 rpc.ts 的响应错误处理保持一致：归一化 session not found 文本。
         const msg = err instanceof Error ? err.message : String(err)
-        throw new Error(msg.replace(/session "[^"]+" not found/g, 'session not found'))
+        throw new Error(msg.replace(/session "[^"]+" not found/g, 'session not found'), { cause: err })
       }
     }),
     onStatus: vi.fn((fn: (s: Status) => void) => {

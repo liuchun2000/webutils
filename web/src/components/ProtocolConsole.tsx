@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useApp, subscribeSshOutput } from '../store'
 import { useSavedValue } from '../lib/savedSettings'
 import { buildSshAuthConfig, normalizeSshAuthMethod } from '../lib/sshAuthConfig'
-import { EMPTY_SAVED_PASSWORDS, sshPasswordKey, updateSavedPasswords } from '../lib/sshSavedPasswords'
+import { EMPTY_SAVED_PASSWORDS, updateSavedPasswords } from '../lib/sshSavedPasswords'
 import { rpc } from '../lib/rpc'
 import { toProxyPayload } from '../lib/proxy'
 import { buildWsSendPayload } from '../lib/wsSend'
@@ -55,6 +55,8 @@ export default function ProtocolConsole() {
   const sendSession = useApp((s) => s.sendSession)
   const closeSession = useApp((s) => s.closeSession)
   const activeSessionId = useApp((s) => s.activeSessionId)
+  // 连接状态直接由当前会话派生，避免再用 state + effect 镜像。
+  const connected = Boolean(activeSessionId)
   const stream = useApp((s) => s.stream)
   const frames = useApp((s) => s.frames)
   const clearStream = useApp((s) => s.clearStream)
@@ -66,7 +68,14 @@ export default function ProtocolConsole() {
   const [savedAuthMethod, setSavedAuthMethod] = useSavedValue('ssh.authMethod', 'password')
   const authMethod = normalizeSshAuthMethod(savedAuthMethod)
   const [savedPasswords, setSavedPasswords] = useSavedValue<Record<string, string>>('ssh.savedPasswords', EMPTY_SAVED_PASSWORDS)
-  const [password, setPassword] = useState(() => savedPasswords[sshPasswordKey(host, Number(port), username)] ?? '')
+  const target = sshTarget(host, Number(port), username)
+  // 密码框以「当前目标 + 已保存凭据快照」为基准：切换目标或凭据变化（如清除已保存凭据）时
+  // 直接回落到对应已保存密码，用户输入只覆盖当前基准，无需在 effect 中同步 state。
+  const [passwordEdit, setPasswordEdit] = useState<{ key: string; saved: Record<string, string>; value: string } | null>(null)
+  const password = passwordEdit && passwordEdit.key === target.key && passwordEdit.saved === savedPasswords
+    ? passwordEdit.value
+    : savedPasswords[target.key] ?? ''
+  const setPassword = (value: string) => setPasswordEdit({ key: target.key, saved: savedPasswords, value })
   // 私钥与口令只保留在当前页面内存，不写入 localStorage 或连接历史。
   const [privateKey, setPrivateKey] = useState('')
   const [privateKeyPassphrase, setPrivateKeyPassphrase] = useState('')
@@ -84,7 +93,6 @@ export default function ProtocolConsole() {
   const [payload, setPayload] = useSavedValue(`${protocol}.payload`, '')
   const [timeoutMs, setTimeoutMs] = useSavedValue(`${protocol}.timeoutMs`, '3000')
   const [input, setInput] = useState('')
-  const [connected, setConnected] = useState(false)
   const [paramsOpen, setParamsOpen] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -99,11 +107,11 @@ export default function ProtocolConsole() {
   const terminalRef = useRef<SshTerminalHandle>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const framesEndRef = useRef<HTMLDivElement>(null)
-  sshHistoryRef.current = sshHistory
-  connectionHistoryRef.current = connectionHistory
+  // 每次状态更新都会同步写 ref，这里在提交后再对齐一次，避免将来漏写时读过时值。
+  useEffect(() => { sshHistoryRef.current = sshHistory }, [sshHistory])
+  useEffect(() => { connectionHistoryRef.current = connectionHistory }, [connectionHistory])
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [stream.length])
   useEffect(() => { framesEndRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [wsFrames.length])
-  useEffect(() => { setConnected(Boolean(activeSessionId)) }, [activeSessionId])
 
   const connect = async (confirmedFingerprint?: string) => {
     setBusy(true); setError(''); setNotice(''); setHostKeyChallenge(null)
@@ -162,7 +170,6 @@ export default function ProtocolConsole() {
         setConnectionHistory(next)
         saveSshConnectionHistory(next)
       }
-      setConnected(true)
       setParamsOpen(false)
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
     finally { setBusy(false) }
@@ -170,7 +177,6 @@ export default function ProtocolConsole() {
   const disconnect = async () => {
     if (!activeSessionId) return
     try { await closeSession(activeSessionId) } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
-    setConnected(false)
     setParamsOpen(true)
   }
   const probe = async () => {
@@ -193,11 +199,6 @@ export default function ProtocolConsole() {
     catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   const isProbe = protocol === 'tcp' || protocol === 'udp'
-  const target = sshTarget(host, Number(port), username)
-  // 目标变化或清除已保存凭据时，密码框同步为当前目标记忆的密码。
-  useEffect(() => {
-    setPassword(savedPasswords[target.key] ?? '')
-  }, [target.key, savedPasswords])
   const recordCommand = (command: string) => {
     const fingerprint = activeFingerprintRef.current || hostKeyFingerprint.trim()
     const next = appendSshCommand(sshHistoryRef.current, target, fingerprint, command)

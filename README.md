@@ -75,7 +75,7 @@ curl -fsSL -o install.bat https://raw.githubusercontent.com/liuchun2000/webutils
 .\install.bat v0.1.0
 ```
 
-两个脚本都会识别平台与架构、下载对应归档并校验 `checksums.txt` 中的 SHA-256 后安装二进制。PATH 处理不同：`install.sh` 不修改 shell 配置，安装目录不在 PATH 时只打印需要追加的 `export PATH=...` 行；`install.bat` 直接写入用户 PATH，新开终端生效。`WEBUTILS_VERSION` 与 `WEBUTILS_INSTALL_DIR` 环境变量可分别覆盖版本与安装目录（命令行参数优先）。安装后启动命令不变：`webutils -open`。
+两个脚本都会识别平台与架构、下载对应归档并校验 `checksums.txt` 中的 SHA-256 后安装二进制；校验失败（checksums 下载失败、缺少对应条目、哈希不匹配或本机无校验工具）会直接中止安装。PATH 处理不同：`install.sh` 不修改 shell 配置，安装目录不在 PATH 时只打印需要追加的 `export PATH=...` 行；`install.bat` 直接写入用户 PATH，新开终端生效。`WEBUTILS_VERSION` 与 `WEBUTILS_INSTALL_DIR` 环境变量可分别覆盖版本与安装目录（命令行参数优先）。安装后启动命令不变：`webutils -open`。
 
 ## 快速开始
 
@@ -123,7 +123,7 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 服务端推送:       {"event":"session.event","data":{...SessionEvent}}
 ```
 
-已实现的 WS 方法：`ping`、`info`、`drivers.describe`、`session.create`、`session.send`、`session.close`；未知方法返回 `ok:false` 与 `unknown method: xxx`。`drivers.describe` 返回各驱动的 config 字段描述，供外部客户端自动发现配置契约。
+已实现的 WS 方法：`ping`、`info`、`drivers.describe`、`session.create`、`session.send`、`session.close`、`ssh.knownHosts`；未知方法返回 `ok:false` 与 `unknown method: xxx`。`drivers.describe` 返回各驱动的 config 字段描述，供外部客户端自动发现配置契约。
 
 另有一个只读 HTTP 接口 `GET /api/info`，返回 `{"name":"webutils","version":"0.1.0","protocolVersion":"1","drivers":[...]}`，`drivers` 为已注册驱动名（字母序），适合在不建 WS 连接时探活。外部客户端调用示例见 [RPC 示例](docs/rpc-examples.md) 与可直接运行的 [`examples/ws-rpc.mjs`](examples/ws-rpc.mjs)。
 
