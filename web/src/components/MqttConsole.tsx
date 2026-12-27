@@ -55,7 +55,7 @@ export default function MqttConsole() {
   }
   const connect = async () => {
     setError('')
-    let sid = ''
+    let sid: string
     try {
       sid = await createSession('mqtt', buildMqttConnectConfig({
         url, version, clientId, username, password, skipTlsVerify, autoReconnect: autoReconnectOn,

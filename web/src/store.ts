@@ -118,7 +118,7 @@ export const useApp = create<AppState>((set, get) => ({
   sendHttpRequest: async (req) => {
     set({ sending: true })
     try {
-      let headers: Record<string, string> = {}
+      const headers: Record<string, string> = {}
       if (req.headers.trim()) {
         for (const line of req.headers.split('\n')) {
           const idx = line.indexOf(':')

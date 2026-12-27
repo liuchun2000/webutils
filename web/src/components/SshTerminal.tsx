@@ -225,7 +225,7 @@ export default SshTerminal
 
 function readLogicalLine(terminal: Terminal): string | null {
   const buffer = terminal.buffer.active
-  let end = buffer.baseY + buffer.cursorY
+  const end = buffer.baseY + buffer.cursorY
   if (end < 0 || end >= buffer.length || !buffer.getLine(end)) return null
   let start = end
   while (start > 0 && buffer.getLine(start)?.isWrapped) start--

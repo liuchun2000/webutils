@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 const STORAGE_PREFIX = 'webutils.settings.'
 const reloadListeners = new Set<() => void>()
@@ -31,23 +31,20 @@ export function writeSavedValue<T>(storageKey: string, value: T, defaultValue: T
 
 export function useSavedValue<T>(key: string, defaultValue: T): [T, (value: T) => void] {
   const storageKey = `${STORAGE_PREFIX}${key}`
-  const read = () => readSavedValue(storageKey, defaultValue)
-  const [state, setState] = useState({ key, value: read() })
+  const read = useCallback(() => readSavedValue(storageKey, defaultValue), [storageKey, defaultValue])
+  const [state, setState] = useState(() => ({ key, value: read() }))
+  // key 变化（切换驱动）时直接读取新键，不把读到的值写回 state，避免 effect 内 setState 引发额外渲染。
+  const value = state.key === key ? state.value : read()
 
   useEffect(() => {
-    setState({ key, value: read() })
-  }, [key])
-
-  useEffect(() => {
-    if (state.key !== key) return
-    writeSavedValue(storageKey, state.value, defaultValue)
-  }, [key, state, defaultValue, storageKey])
+    writeSavedValue(storageKey, value, defaultValue)
+  }, [storageKey, value, defaultValue])
 
   useEffect(() => {
     const reload = () => setState({ key, value: read() })
     reloadListeners.add(reload)
     return () => { reloadListeners.delete(reload) }
-  }, [key])
+  }, [key, read])
 
-  return [state.key === key ? state.value : defaultValue, (value) => setState({ key, value })]
+  return [value, (next) => setState({ key, value: next })]
 }
