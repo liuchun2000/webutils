@@ -6,7 +6,7 @@ A local network utility suite: a single binary serving a local Web UI. All proto
 
 ## Features
 
-- No login: start the binary and open `http://localhost:8421/` in your browser.
+- No login: start the binary and open `http://localhost:8421/` in your browser. Page requests via `127.0.0.1` redirect to `localhost` so browser-local data such as SSH connection history is not split across origins.
 - Six pluggable protocol drivers: HTTP/HTTPS, TCP, UDP, WebSocket (`ws`/`wss`), SSH, and MQTT 3.1 / 3.1.1 / 5.0.
 - Optional proxies (`socks5h`, `socks5`, `http` CONNECT, `https` CONNECT) for HTTP, WS, SSH, TCP and MQTT. UDP is direct-only.
 - HTTP console auto-fills from pasted `curl`, `fetch` / Node.js `fetch`, and PowerShell commands; shows final URL, headers, body, and a truncation notice when the response exceeds 4 MB.

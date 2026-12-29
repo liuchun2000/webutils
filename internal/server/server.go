@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 
@@ -40,7 +41,30 @@ func New(mgr *session.Manager, gw *gateway.Gateway, distFS fs.FS) http.Handler {
 		static.ServeHTTP(w, r)
 	})
 
-	return logRequest(mux)
+	return logRequest(canonicalLoopbackHost(mux))
+}
+
+// canonicalLoopbackHost 将 127.0.0.1 的页面请求统一到 localhost。
+// 两者指向同一服务，但浏览器会按不同源隔离 localStorage；统一后 SSH 连接历史等
+// 浏览器数据不会因为使用哪个回环地址而出现两份。仅处理页面与静态资源，API 和
+// WebSocket 保留原始 Host，避免影响非浏览器客户端与连接升级。
+func canonicalLoopbackHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, port, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+		}
+		if r.Method == http.MethodGet && host == "127.0.0.1" && r.URL.Path != "/ws" && !strings.HasPrefix(r.URL.Path, "/api/") {
+			target := "http://localhost"
+			if port != "" {
+				target += ":" + port
+			}
+			target += r.URL.RequestURI()
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
