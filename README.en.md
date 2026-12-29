@@ -110,6 +110,9 @@ Panel parameters, passwords, and histories are convenience storage in browser `l
 **How do I reset SSH host key trust?**
 Delete `~/.webutils/ssh_known_hosts.json` while the service is stopped, then restart. A changed fingerprint is blocked by default until explicitly confirmed.
 
+**Why are some SSH commands missing from command history?**
+Command history is captured from the terminal screen on Enter, and only lines that look like a shell prompt are used as a command snapshot: non-empty, no leading whitespace, and (after trimming trailing whitespace) ending in a common prompt character (`$ # % > ❯ » ➜ ]`). Input that is not at such a prompt — top-level lines while `cat > file` or a heredoc reads stdin, or anything inside a full-screen program in the alternate buffer (vim, nano, less) — is not recorded. If your custom prompt ends with another character, add it in the SSH connection parameters under “自定义提示符结尾字符” (matched per character, e.g. `: λ`), or end the prompt with one of the preset characters; otherwise commands under that prompt are skipped.
+
 **Why doesn't UDP support a proxy?**
 HTTP CONNECT cannot carry UDP, and SOCKS5 UDP requires a separate UDP ASSOCIATE flow, so UDP probes always connect directly.
 
