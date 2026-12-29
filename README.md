@@ -6,7 +6,7 @@
 
 ## 特性
 
-- 无登录，启动后浏览器打开 `http://localhost:8421/` 即可使用
+- 无登录，启动后浏览器打开 `http://localhost:8421/` 即可使用；通过 `127.0.0.1` 访问页面时会自动跳转到 `localhost`，避免浏览器按不同源隔离 SSH 连接历史等本地数据
 - 所有协议连接由本地服务发起，密码 / token 等敏感数据不出用户网络
 - 统一会话抽象 + 插件式协议驱动，后端新增协议只需实现 `session.Driver` 并注册；带交互界面的协议还需前端适配（见 [驱动开发指南](docs/driver-authoring.md)）
 - HTTP 调试台支持粘贴 curl、fetch / Node.js fetch 与 PowerShell 请求命令自动填充

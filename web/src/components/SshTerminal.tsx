@@ -56,8 +56,10 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
   // 则保守地视为占用中。也不能在运行历史命令时无条件清空快照——
   // 那样会把历史命令拼接到用户尚未提交的输入后面。
   const checkPendingInput = () => {
-    if (promptRef.current === null) return false
     const terminal = terminalRef.current
+    // 备用缓冲区中正在运行全屏程序，输入会被程序接收而非 shell，视为占用中。
+    if (terminal?.buffer.active.type === 'alternate') return true
+    if (promptRef.current === null) return false
     const text = terminal ? readCommandLine(terminal, promptRef.current, promptRowRef.current) : null
     if (text !== null && text.trim() === '') {
       promptRef.current = null
@@ -147,7 +149,14 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
       // 若参与状态机就会把空提示符行快照成 promptRef，导致历史命令一直被判定为“有未提交输入”。
       // 应答仍需发给服务端（远端在等它），只是不参与提示符/输入状态判断与本地回显。
       const report = isTerminalReport(content)
-      if (data === '\r') {
+      // 全屏程序（vim/nano/less/top 等）会切到备用缓冲区，屏幕上是程序界面而非 shell
+      // 命令行：此时不能把屏幕行快照成提示符，也不能把回车当成命令提交，否则编辑器里
+      // 显示的文件内容会被整段记为历史命令。同时清掉可能残留的普通缓冲区快照，
+      // 避免退出程序后把旧快照和后续输入拼在一起。
+      if (terminal.buffer.active.type === 'alternate') {
+        promptRef.current = null
+        promptRowRef.current = null
+      } else if (data === '\r') {
         const command = readCommandLine(terminal, promptRef.current, promptRowRef.current)
         if (command !== null) callbacksRef.current.onCommand?.(command)
         promptRef.current = null

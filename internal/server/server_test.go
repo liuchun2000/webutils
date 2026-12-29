@@ -53,3 +53,42 @@ func TestSpaFallback(t *testing.T) {
 		t.Fatalf("missing asset status = %d, want 404", rec.Code)
 	}
 }
+
+func TestCanonicalLoopbackHost(t *testing.T) {
+	h := newTestHandler()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9421/some/route?tab=ssh", nil)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	if got, want := rec.Header().Get("Location"), "http://localhost:9421/some/route?tab=ssh"; got != want {
+		t.Fatalf("Location = %q, want %q", got, want)
+	}
+}
+
+func TestCanonicalLoopbackHostLeavesOtherRequestsUnchanged(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		url    string
+		status int
+	}{
+		{name: "canonical host", method: http.MethodGet, url: "http://localhost:8421/", status: http.StatusOK},
+		{name: "remote host", method: http.MethodGet, url: "http://192.0.2.10:8421/", status: http.StatusOK},
+		{name: "api", method: http.MethodGet, url: "http://127.0.0.1:8421/api/info", status: http.StatusOK},
+		{name: "websocket", method: http.MethodGet, url: "http://127.0.0.1:8421/ws", status: http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			newTestHandler().ServeHTTP(rec, httptest.NewRequest(tt.method, tt.url, nil))
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.status)
+			}
+			if location := rec.Header().Get("Location"); location != "" {
+				t.Fatalf("unexpected redirect to %q", location)
+			}
+		})
+	}
+}
