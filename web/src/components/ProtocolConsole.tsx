@@ -80,6 +80,7 @@ export default function ProtocolConsole() {
   const [privateKey, setPrivateKey] = useState('')
   const [privateKeyPassphrase, setPrivateKeyPassphrase] = useState('')
   const [hostKeyFingerprint, setHostKeyFingerprint] = useSavedValue('ssh.hostKeyFingerprint', '')
+  const [sshPromptSuffixes, setSshPromptSuffixes] = useSavedValue('ssh.customPromptSuffixes', '')
   // SSH 代理参数使用扁平存储键（ssh.proxyEnabled 等），提交时统一转换为嵌套 proxy 字段。
   const [proxyState, proxySetters] = useProxyState(protocol, protocol === 'ssh')
   const [url, setUrl] = useSavedValue('ws.url', 'ws://127.0.0.1:8080')
@@ -305,6 +306,7 @@ export default function ProtocolConsole() {
               <Field label="私钥口令（可选）"><input disabled={connected} type="password" value={privateKeyPassphrase} onChange={e => setPrivateKeyPassphrase(e.target.value)} className={`${inputClass} w-36`} /></Field>
             </div>}
             <Field label="手动指定指纹（可选，严格校验）"><input disabled={connected} value={hostKeyFingerprint} onChange={e => setHostKeyFingerprint(e.target.value)} placeholder="SHA256:…" className={`${inputClass} w-80`} /></Field>
+            <Field label="自定义提示符结尾字符（可选）"><input disabled={connected} value={sshPromptSuffixes} onChange={e => setSshPromptSuffixes(e.target.value)} placeholder="如 : λ" className={`${inputClass} w-28`} /></Field>
             <ProxyFields state={proxyState} setters={proxySetters} disabled={connected} summary="启用代理（SSH 经 CONNECT / SOCKS5 隧道）" />
           </div>
         </details>
@@ -352,6 +354,7 @@ export default function ProtocolConsole() {
           : Promise.resolve()}
         onInput={(data) => activeSessionId ? sendSession(activeSessionId, protocol === 'ssh' ? { input: data } : { message: data }) : Promise.resolve()}
         onCommand={protocol === 'ssh' ? recordCommand : undefined}
+        customPromptSuffixes={protocol === 'ssh' ? sshPromptSuffixes : undefined}
         onResize={(cols, rows) => activeSessionId && protocol === 'ssh' ? sendSession(activeSessionId, { type: 'resize', cols, rows }) : Promise.resolve()}
         onError={(e) => setError(e instanceof Error ? e.message : String(e))}
       /></Suspense> : <div className="min-h-[160px] flex-1 overflow-auto bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100">

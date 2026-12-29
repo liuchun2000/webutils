@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { buildPromptSuffixSet, isPromptLine } from '../lib/sshPrompt'
 import '@xterm/xterm/css/xterm.css'
 
 type OutputItem = { id: number; text: string }
@@ -22,6 +23,8 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
   onError: (error: unknown) => void
   interactive?: boolean
   localEcho?: boolean
+  /** 追加的提示符结尾字符（除预置的常见提示符结尾字符外） */
+  customPromptSuffixes?: string
 }>(function SshTerminal({
   sessionId,
   output,
@@ -33,6 +36,7 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
   onError,
   interactive = true,
   localEcho = false,
+  customPromptSuffixes = '',
 }, ref) {
   const hostRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
@@ -45,9 +49,11 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
   // 从提示符行到光标行的全部内容（含粘贴带换行导致屏幕上出现的续行）。
   const promptRowRef = useRef<number | null>(null)
   const localEchoRef = useRef(localEcho)
+  const promptSuffixesRef = useRef(buildPromptSuffixSet(customPromptSuffixes))
   const safeWriteRef = useRef<(text: string) => void>(() => {})
   callbacksRef.current = { onInput, onCommand, onReady, onResize, onError }
   localEchoRef.current = localEcho
+  promptSuffixesRef.current = buildPromptSuffixSet(customPromptSuffixes)
 
   // promptRef 只是「提示符快照」，不能单独当作“有未提交输入”的判据：
   // 用户把输入删回空行（如敲了空格再退格）后快照仍然存在，会一直拦住历史命令运行。
@@ -168,9 +174,14 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
           promptRef.current = null
           promptRowRef.current = null
         } else if (content.length > 0 && promptRef.current === null) {
-          promptRef.current = readLogicalLine(terminal)
-          const buffer = terminal.buffer.active
-          promptRowRef.current = buffer.baseY + buffer.cursorY
+          // 只有形态像提示符的行才建立快照；如 cat/heredoc 里顶格输入的行会被拒绝，
+          // 后续回车自然不产生历史命令（首次按键可能在远端起回显前，快照行此时为空）。
+          const prompt = readLogicalLine(terminal)
+          if (isPromptLine(prompt, promptSuffixesRef.current)) {
+            promptRef.current = prompt
+            const buffer = terminal.buffer.active
+            promptRowRef.current = buffer.baseY + buffer.cursorY
+          }
         }
       }
       if (localEchoRef.current && !report) echoInput(safeWrite, content)
