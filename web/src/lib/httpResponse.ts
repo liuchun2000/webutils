@@ -2,19 +2,15 @@
 // 文本响应以 UTF-8 文本传输；二进制响应由后端以 Base64 传输。这里统一还原成
 // 字节数组，Hex 预览与导出都基于同一份字节，保证导出内容与收到的原始数据一致。
 import type { HttpResponseData } from './eventReducer'
+import { base64ToBytes } from './base64'
+
+export { base64ToBytes }
 
 export type BodyViewMode = 'text' | 'hex'
 
 // Hex 预览最多渲染的字节数：避免把数 MB 的二进制展开成超大 DOM 文本，
 // 完整内容通过导出获取。
 export const HEX_PREVIEW_BYTES = 16 * 1024
-
-export function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64)
-  const out = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-  return out
-}
 
 export function responseBodyBytes(resp: Pick<HttpResponseData, 'body' | 'bodyBase64' | 'binary'>): Uint8Array {
   if (resp.binary && resp.bodyBase64) return base64ToBytes(resp.bodyBase64)

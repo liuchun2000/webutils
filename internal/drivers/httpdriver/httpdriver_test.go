@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -560,5 +561,129 @@ func TestCloseCancelsInFlightRequest(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("no error event for cancelled request")
+	}
+}
+
+func TestMultipartFormBody(t *testing.T) {
+	type uploaded struct {
+		contentType string
+		fileName    string
+		data        []byte
+	}
+	got := make(chan uploaded, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		file, header, err := r.FormFile("avatar")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		data, _ := io.ReadAll(file)
+		got <- uploaded{contentType: header.Header.Get("Content-Type"), fileName: header.Filename, data: data}
+		_, _ = w.Write([]byte(r.FormValue("title")))
+	}))
+	defer srv.Close()
+
+	raw := []byte{0x89, 0x50, 0x4e, 0x47, 0x00, 0xff}
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	reqBody := `{"method":"POST","url":"` + srv.URL + `","headers":{"Content-Type":"text/plain"},` +
+		`"body":"ignored","multipart":[` +
+		`{"name":"title","value":"hello"},` +
+		`{"name":"avatar","fileName":"pic.png","contentType":"image/png","base64":"` + encoded + `"}]}`
+
+	s, events := openTestHTTPSession(t, `{}`)
+	if err := s.Send(context.Background(), json.RawMessage(reqBody)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case u := <-got:
+		if u.fileName != "pic.png" || u.contentType != "image/png" || !bytes.Equal(u.data, raw) {
+			t.Fatalf("uploaded part = %+v, want pic.png image/png raw bytes", u)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive multipart upload")
+	}
+	select {
+	case e := <-events:
+		var resp Response
+		if err := json.Unmarshal(e.Data, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Status != http.StatusOK || resp.Body != "hello" {
+			t.Fatalf("multipart response = %+v, want 200 hello", resp)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no response event")
+	}
+}
+
+func TestMultipartValidationAndContentTypeOverride(t *testing.T) {
+	// 无效 Base64 或缺少字段名时必须走 error 事件，且不发请求。
+	called := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called <- struct{}{}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	s, events := openTestHTTPSession(t, `{}`)
+	for _, payload := range []string{
+		`{"url":"` + srv.URL + `","multipart":[{"name":"f","fileName":"a.bin","base64":"!!!"}]}`,
+		`{"url":"` + srv.URL + `","multipart":[{"value":"no name"}]}`,
+	} {
+		if err := s.Send(context.Background(), json.RawMessage(payload)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case e := <-events:
+			if e.Type != session.EventError || !strings.Contains(string(e.Data), "build multipart body") {
+				t.Fatalf("multipart validation event = %s %s, want build error", e.Type, e.Data)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no error event for invalid multipart payload")
+		}
+	}
+	select {
+	case <-called:
+		t.Fatal("invalid multipart payload reached the server")
+	default:
+	}
+
+	// 文件字段未提供 base64 时按 Value 的 UTF-8 字节上传，Content-Type 缺省 octet-stream。
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data; boundary=") {
+			http.Error(w, "bad content type: "+r.Header.Get("Content-Type"), http.StatusBadRequest)
+			return
+		}
+		file, header, err := r.FormFile("note")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		data, _ := io.ReadAll(file)
+		_, _ = w.Write([]byte(header.Header.Get("Content-Type") + ":" + string(data)))
+	}))
+	defer srv2.Close()
+	s2, events2 := openTestHTTPSession(t, `{}`)
+	body := `{"method":"POST","url":"` + srv2.URL + `","multipart":[{"name":"note","fileName":"note.txt","value":"plain"}]}`
+	if err := s2.Send(context.Background(), json.RawMessage(body)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-events2:
+		var resp Response
+		if err := json.Unmarshal(e.Data, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Status != http.StatusOK || resp.Body != "application/octet-stream:plain" {
+			t.Fatalf("file field response = %+v", resp)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no response event for file field")
 	}
 }

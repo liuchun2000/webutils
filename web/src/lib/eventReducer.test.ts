@@ -140,9 +140,19 @@ describe('reduceSessionEvent', () => {
     const messaged = apply(mk('mqtt', 'message', 'mqtt-1', { topic: 'a', payload: '1' }, 'in'))
     expect(messaged.mqttMessages).toHaveLength(1)
 
+    // 二进制载荷与 MQTT 5.0 属性应原样保留，供消息面板展示。
+    const binaryMsg = apply(mk('mqtt', 'message', 'mqtt-1', {
+      topic: 'bin', binary: true, base64: 'AP/+', bytes: 3,
+      properties: { contentType: 'application/octet-stream', userProperties: [{ key: 'k', value: 'v' }] },
+    }, 'in'))
+    expect(binaryMsg.mqttMessages.at(-1)).toMatchObject({
+      topic: 'bin', binary: true, base64: 'AP/+', bytes: 3,
+      properties: { contentType: 'application/octet-stream', userProperties: [{ key: 'k', value: 'v' }] },
+    })
+
     const down = apply(mk('mqtt', 'message', 'mqtt-1', { linkState: 'down' }))
     expect(down.linkDown).toEqual({ driver: 'mqtt', time: '12:00:00' })
-    expect(down.mqttMessages).toHaveLength(1)
+    expect(down.mqttMessages).toHaveLength(2)
 
     const up = apply(mk('mqtt', 'message', 'mqtt-1', { linkState: 'up' }))
     expect(up.linkDown).toBeNull()

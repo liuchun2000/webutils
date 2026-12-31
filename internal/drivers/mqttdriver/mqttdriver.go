@@ -2,8 +2,10 @@
 package mqttdriver
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -13,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	paho5 "github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/packets"
@@ -161,15 +164,180 @@ type Session struct {
 func (s *Session) ID() string     { return s.id }
 func (s *Session) Driver() string { return "mqtt" }
 
+// UserProperty 是 MQTT 5.0 用户属性（键值对可重复）。
+type UserProperty struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// MessageProperties 是 MQTT 5.0 的发布 / 订阅属性。
+// 3.1 / 3.1.1 没有属性概念，携带非空属性会返回明确错误而不是静默忽略。
+// CorrelationData 按 UTF-8 文本处理（收发两端口径一致）。
+type MessageProperties struct {
+	ContentType     string         `json:"contentType,omitempty"`
+	ResponseTopic   string         `json:"responseTopic,omitempty"`
+	CorrelationData string         `json:"correlationData,omitempty"`
+	MessageExpiry   *uint32        `json:"messageExpiry,omitempty"`
+	PayloadFormat   *byte          `json:"payloadFormat,omitempty"`
+	UserProperties  []UserProperty `json:"userProperties,omitempty"`
+}
+
+func (p MessageProperties) empty() bool {
+	return p.ContentType == "" && p.ResponseTopic == "" && p.CorrelationData == "" &&
+		p.MessageExpiry == nil && p.PayloadFormat == nil && len(p.UserProperties) == 0
+}
+
+// hasPublishOnly 报告是否携带了仅发布消息支持的属性（订阅只支持用户属性）。
+func (p MessageProperties) hasPublishOnly() bool {
+	return p.ContentType != "" || p.ResponseTopic != "" || p.CorrelationData != "" ||
+		p.MessageExpiry != nil || p.PayloadFormat != nil
+}
+
+func (p MessageProperties) validate() error {
+	if p.PayloadFormat != nil && *p.PayloadFormat > 1 {
+		return fmt.Errorf("payloadFormat must be 0 or 1")
+	}
+	for _, up := range p.UserProperties {
+		if strings.TrimSpace(up.Key) == "" {
+			return fmt.Errorf("user property key is required")
+		}
+	}
+	return nil
+}
+
+func toV5UserProperties(items []UserProperty) paho5msg.UserProperties {
+	out := make(paho5msg.UserProperties, 0, len(items))
+	for _, item := range items {
+		out = append(out, paho5msg.UserProperty{Key: item.Key, Value: item.Value})
+	}
+	return out
+}
+
+func (p MessageProperties) toV5() *paho5msg.PublishProperties {
+	out := &paho5msg.PublishProperties{
+		ContentType:     p.ContentType,
+		ResponseTopic:   p.ResponseTopic,
+		CorrelationData: []byte(p.CorrelationData),
+		MessageExpiry:   p.MessageExpiry,
+		PayloadFormat:   p.PayloadFormat,
+		User:            toV5UserProperties(p.UserProperties),
+	}
+	return out
+}
+
+// eventMap 生成事件里 properties 字段：只包含实际设置的属性，与发送结构一致。
+func (p MessageProperties) eventMap() map[string]any {
+	if p.empty() {
+		return nil
+	}
+	m := map[string]any{}
+	if p.ContentType != "" {
+		m["contentType"] = p.ContentType
+	}
+	if p.ResponseTopic != "" {
+		m["responseTopic"] = p.ResponseTopic
+	}
+	if p.CorrelationData != "" {
+		m["correlationData"] = p.CorrelationData
+	}
+	if p.MessageExpiry != nil {
+		m["messageExpiry"] = *p.MessageExpiry
+	}
+	if p.PayloadFormat != nil {
+		m["payloadFormat"] = *p.PayloadFormat
+	}
+	if len(p.UserProperties) > 0 {
+		m["userProperties"] = p.UserProperties
+	}
+	return m
+}
+
+// v5PropertiesEvent 把库解析出的发布属性转成事件载荷（结构与发送端一致）。
+// 只包含非零值属性，避免每条消息都带一堆空字段。
+func v5PropertiesEvent(prop *paho5msg.PublishProperties) map[string]any {
+	if prop == nil {
+		return nil
+	}
+	m := map[string]any{}
+	if prop.ContentType != "" {
+		m["contentType"] = prop.ContentType
+	}
+	if prop.ResponseTopic != "" {
+		m["responseTopic"] = prop.ResponseTopic
+	}
+	if len(prop.CorrelationData) > 0 {
+		m["correlationData"] = string(prop.CorrelationData)
+	}
+	if prop.MessageExpiry != nil {
+		m["messageExpiry"] = *prop.MessageExpiry
+	}
+	if prop.PayloadFormat != nil {
+		m["payloadFormat"] = *prop.PayloadFormat
+	}
+	if prop.SubscriptionIdentifier != nil {
+		m["subscriptionIdentifier"] = *prop.SubscriptionIdentifier
+	}
+	if len(prop.User) > 0 {
+		items := make([]UserProperty, 0, len(prop.User))
+		for _, item := range prop.User {
+			items = append(items, UserProperty{Key: item.Key, Value: item.Value})
+		}
+		m["userProperties"] = items
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+// decodePayload 解析发送内容：binary=true 时 Base64 解码，否则按 UTF-8 文本处理。
+func decodePayload(payload string, binary bool, base64Text string) ([]byte, error) {
+	if !binary {
+		return []byte(payload), nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(base64Text)
+	if err != nil {
+		return nil, fmt.Errorf("invalid base64 payload: %w", err)
+	}
+	return decoded, nil
+}
+
+// payloadEventFields 生成消息事件里的载荷字段。
+// 非 UTF-8 或含 NUL 的载荷按二进制处理，用 Base64 无损回传（不写 payload），
+// 文本消息保持 payload 字段；bytes 始终为原始字节数。
+func payloadEventFields(payload []byte) map[string]any {
+	out := map[string]any{"bytes": len(payload)}
+	if isBinaryPayload(payload) {
+		out["binary"] = true
+		out["base64"] = base64.StdEncoding.EncodeToString(payload)
+	} else {
+		out["payload"] = string(payload)
+	}
+	return out
+}
+
+func isBinaryPayload(payload []byte) bool {
+	return !utf8.Valid(payload) || bytes.IndexByte(payload, 0) >= 0
+}
+
+func mergeFields(dst, src map[string]any) {
+	for k, v := range src {
+		dst[k] = v
+	}
+}
+
 func (s *Session) Send(ctx context.Context, raw json.RawMessage) error {
 	var p struct {
-		Action       string `json:"action"`
-		Topic        string `json:"topic"`
-		Payload      string `json:"payload"`
-		QoS          *byte  `json:"qos"` // 统一 QoS 字段，优先由 subscribeQos / publishQos 覆盖
-		SubscribeQoS *byte  `json:"subscribeQos"`
-		PublishQoS   *byte  `json:"publishQos"`
-		Retain       bool   `json:"retain"`
+		Action       string            `json:"action"`
+		Topic        string            `json:"topic"`
+		Payload      string            `json:"payload"`
+		Binary       bool              `json:"binary"`
+		Base64       string            `json:"base64"`
+		QoS          *byte             `json:"qos"` // 统一 QoS 字段，优先由 subscribeQos / publishQos 覆盖
+		SubscribeQoS *byte             `json:"subscribeQos"`
+		PublishQoS   *byte             `json:"publishQos"`
+		Retain       bool              `json:"retain"`
+		Properties   MessageProperties `json:"properties"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return err
@@ -177,22 +345,38 @@ func (s *Session) Send(ctx context.Context, raw json.RawMessage) error {
 	if p.Topic == "" {
 		return fmt.Errorf("topic is required")
 	}
+	if !p.Properties.empty() && s.version != "5.0" {
+		return fmt.Errorf("message properties are only supported in MQTT 5.0")
+	}
 	switch strings.ToLower(p.Action) {
 	case "subscribe":
 		qos := qosValue(p.SubscribeQoS, p.QoS)
 		if qos > 2 {
 			return fmt.Errorf("subscribe QoS must be 0, 1 or 2")
 		}
+		if p.Properties.hasPublishOnly() {
+			return fmt.Errorf("subscribe only supports userProperties")
+		}
+		if err := p.Properties.validate(); err != nil {
+			return err
+		}
 		if s.version == "5.0" {
-			_, err := s.v5.Subscribe(ctx, &paho5msg.Subscribe{Subscriptions: []paho5msg.SubscribeOptions{{Topic: p.Topic, QoS: qos}}})
-			if err != nil {
+			sub := &paho5msg.Subscribe{Subscriptions: []paho5msg.SubscribeOptions{{Topic: p.Topic, QoS: qos}}}
+			if len(p.Properties.UserProperties) > 0 {
+				sub.Properties = &paho5msg.SubscribeProperties{User: toV5UserProperties(p.Properties.UserProperties)}
+			}
+			if _, err := s.v5.Subscribe(ctx, sub); err != nil {
 				return err
 			}
 		} else if err := waitToken(ctx, s.legacy.Subscribe(p.Topic, qos, nil)); err != nil {
 			return err
 		}
 		s.addSubscription(p.Topic, qos)
-		s.emitJSON(session.EventMessage, "out", map[string]any{"action": "subscribe", "topic": p.Topic, "qos": qos})
+		out := map[string]any{"action": "subscribe", "topic": p.Topic, "qos": qos}
+		if props := p.Properties.eventMap(); props != nil {
+			out["properties"] = props
+		}
+		s.emitJSON(session.EventMessage, "out", out)
 	case "unsubscribe":
 		if s.version == "5.0" {
 			_, err := s.v5.Unsubscribe(ctx, &paho5msg.Unsubscribe{Topics: []string{p.Topic}})
@@ -209,15 +393,30 @@ func (s *Session) Send(ctx context.Context, raw json.RawMessage) error {
 		if qos > 2 {
 			return fmt.Errorf("publish QoS must be 0, 1 or 2")
 		}
-		if s.version == "5.0" {
-			_, err := s.v5.Publish(ctx, &paho5msg.Publish{Topic: p.Topic, Payload: []byte(p.Payload), QoS: qos, Retain: p.Retain})
-			if err != nil {
-				return err
-			}
-		} else if err := waitToken(ctx, s.legacy.Publish(p.Topic, qos, p.Retain, p.Payload)); err != nil {
+		if err := p.Properties.validate(); err != nil {
 			return err
 		}
-		s.emitJSON(session.EventMessage, "out", map[string]any{"action": "publish", "topic": p.Topic, "payload": p.Payload, "qos": qos, "retain": p.Retain})
+		payload, err := decodePayload(p.Payload, p.Binary, p.Base64)
+		if err != nil {
+			return err
+		}
+		if s.version == "5.0" {
+			pub := &paho5msg.Publish{Topic: p.Topic, Payload: payload, QoS: qos, Retain: p.Retain}
+			if !p.Properties.empty() {
+				pub.Properties = p.Properties.toV5()
+			}
+			if _, err := s.v5.Publish(ctx, pub); err != nil {
+				return err
+			}
+		} else if err := waitToken(ctx, s.legacy.Publish(p.Topic, qos, p.Retain, payload)); err != nil {
+			return err
+		}
+		out := map[string]any{"action": "publish", "topic": p.Topic, "qos": qos, "retain": p.Retain}
+		mergeFields(out, payloadEventFields(payload))
+		if props := p.Properties.eventMap(); props != nil {
+			out["properties"] = props
+		}
+		s.emitJSON(session.EventMessage, "out", out)
 	default:
 		return fmt.Errorf("unsupported MQTT action %q", p.Action)
 	}
@@ -368,7 +567,9 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 		})
 	}
 	o.SetDefaultPublishHandler(func(_ paho.Client, m paho.Message) {
-		s.emitJSON(session.EventMessage, "in", map[string]any{"topic": m.Topic(), "payload": string(m.Payload()), "qos": m.Qos(), "retain": m.Retained()})
+		msg := map[string]any{"topic": m.Topic(), "qos": m.Qos(), "retain": m.Retained()}
+		mergeFields(msg, payloadEventFields(m.Payload()))
+		s.emitJSON(session.EventMessage, "in", msg)
 	})
 	// 连接丢失回调（只会在被动断开时触发：主动 Disconnect 走 Disconnecting 状态，
 	// 库内部会直接跳过该回调）。
@@ -418,12 +619,15 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 	u, _ := parseBrokerURL(cfg.URL)
 	useTLS := u.Scheme == "mqtts"
 	autoReconnect := cfg.autoReconnect()
-	var s *Session
+	// 回调运行在库自建的后台 goroutine 中，可能早于 openV5 返回就触发；
+	// 用原子指针发布会话，避免与主 goroutine 的赋值产生数据竞争。
+	var sessionPtr atomic.Pointer[Session]
 	// autopaho 的 ConnectionManager 在连接丢失后必定重连，库本身没有「关闭自动
 	// 重连」的开关。AutoReconnect=true（5.0 缺省）时只提示 error，不上报 close，
 	// 按钮保持已连接、重连成功后自动恢复；false 时用 close 语义等效实现：上报
 	// close 后 Manager 回收会话并调用 Close，取消连接 ctx 即彻底停止后台重连。
 	onDisconnect := func(err error) {
+		s := sessionPtr.Load()
 		if s == nil {
 			return
 		}
@@ -438,8 +642,13 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 		s.emitClose()
 	}
 	cc := paho5msg.ClientConfig{ClientID: cfg.ClientID, OnPublishReceived: []func(paho5msg.PublishReceived) (bool, error){func(pr paho5msg.PublishReceived) (bool, error) {
-		if s != nil {
-			s.emitJSON(session.EventMessage, "in", map[string]any{"topic": pr.Packet.Topic, "payload": string(pr.Packet.Payload), "qos": pr.Packet.QoS, "retain": pr.Packet.Retain})
+		if s := sessionPtr.Load(); s != nil {
+			msg := map[string]any{"topic": pr.Packet.Topic, "qos": pr.Packet.QoS, "retain": pr.Packet.Retain}
+			mergeFields(msg, payloadEventFields(pr.Packet.Payload))
+			if props := v5PropertiesEvent(pr.Packet.Properties); props != nil {
+				msg["properties"] = props
+			}
+			s.emitJSON(session.EventMessage, "in", msg)
 		}
 		return true, nil
 	}}, OnClientError: onDisconnect,
@@ -462,9 +671,10 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 		SessionExpiryInterval:         cfg.SessionExpiryInterval,
 		ClientConfig:                  cc,
 	}
-	// 重连成功（含首次连接）时复位链路状态并恢复订阅。首次连接时 s 可能尚未
-	// 赋值且订阅表为空，回调会安全跳过；AwaitConnection 可能先于本回调返回。
+	// 重连成功（含首次连接）时复位链路状态并恢复订阅。首次连接时会话可能尚未
+	// 发布且订阅表为空，回调会安全跳过；AwaitConnection 可能先于本回调返回。
 	ac.OnConnectionUp = func(cm *paho5.ConnectionManager, _ *paho5msg.Connack) {
+		s := sessionPtr.Load()
 		if s == nil {
 			return
 		}
@@ -519,7 +729,8 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 		cancelConnection()
 		return nil, err
 	}
-	s = &Session{id: id, version: cfg.Version, emit: emit, v5: cm, v5Cancel: cancelConnection}
+	s := &Session{id: id, version: cfg.Version, emit: emit, v5: cm, v5Cancel: cancelConnection}
+	sessionPtr.Store(s)
 	// 自动重连会一直尝试连接，若不加限制会等到网关 120s RPC ctx 超时。
 	// 用 connectTimeout 限时；失败时下面的 cancelConnection + Disconnect 会
 	// 停掉后台拨号，避免残留连接与 goroutine。

@@ -52,14 +52,16 @@ type Driver interface {
 
 | 驱动 | config 要点 | send 要点 | event.data 要点 |
 | --- | --- | --- | --- |
-| `http` | `proxy`、`followRedirects`（默认 `false`）、`skipTlsVerify`（默认 `false`） | `method`、`url`、`headers`（值为字符串或字符串数组以支持重复头；`Host` 用于覆盖请求主机）、`body`、`timeoutMs` | `Response`：`status`、`statusText`、`headers`（`名称 -> []string`）、`body`（文本响应）、`binary`、`bodyBase64`（二进制/非 UTF-8 响应，`body` 为空）、`sizeBytes`、`durationMs`、`finalUrl`、`truncated`、`readError`（响应体读取失败时） |
+| `http` | `proxy`、`followRedirects`（默认 `false`）、`skipTlsVerify`（默认 `false`） | `method`、`url`、`headers`（值为字符串或字符串数组以支持重复头；`Host` 用于覆盖请求主机）、`body`，或 `multipart`（字段数组：`name` + `value`，文件字段带 `fileName` 与 `base64`（可选）和 `contentType`；存在时忽略 `body` 且由驱动覆盖 `Content-Type`）、`timeoutMs` | `Response`：`status`、`statusText`、`headers`（`名称 -> []string`）、`body`（文本响应）、`binary`、`bodyBase64`（二进制/非 UTF-8 响应，`body` 为空）、`sizeBytes`、`durationMs`、`finalUrl`、`truncated`、`readError`（响应体读取失败时） |
 | `tcp` | `proxy` | `host`、`port`、`timeoutMs` | `connected`、`message` |
-| `udp` | 不使用 | `host`、`port`、`payload`、`timeoutMs` | `status`（`response`/`closed`/`inconclusive`/`error`）、`message`、`payload` |
+| `udp` | 不使用 | `host`、`port`、`timeoutMs`，载荷用 `payload`（文本）或 `binary:true` + `base64`（原始字节） | `status`（`response`/`closed`/`inconclusive`/`error`）、`message`、`payload`（文本响应）或 `binary`、`base64`、`bytes`（二进制响应） |
 | `ws` | `url`、`mode`、`headers`、`heartbeatMs`、`heartbeatMessage`、`heartbeatResponse`、`showHeartbeat`、`skipTlsVerify`、`proxy` | `message`（文本帧），或 `binary:true` + `base64`（二进制帧） | `message`、`binary`、`heartbeat`、`base64`（二进制时）、`frame` 事件记录收发帧 |
 | `ssh` | `host`、`port`、`username`、`authMethod`（`password`（缺省）/ `privateKey` / `agent`）、`password`、`privateKey`、`privateKeyPassphrase`、`hostKeyFingerprint`、`proxy`（支持扁平 `proxy*` 字段） | `type`（`resize` 时带 `cols`/`rows`）、`input` | `text` |
-| `mqtt` | `url`、`version`、`clientId`、`username`、`password`、`cleanStart`、`keepAlive`、`sessionExpiryInterval`（仅 5.0）、`skipTlsVerify`、`autoReconnect`、遗嘱字段、`proxy` | `action`（`subscribe`/`unsubscribe`/`publish`）、`topic`、`payload`、`subscribeQos`、`publishQos`、`retain` | `action`、`topic`、`payload`、`qos`、`retain`、`connected`、`linkState` |
+| `mqtt` | `url`、`version`、`clientId`、`username`、`password`、`cleanStart`、`keepAlive`、`sessionExpiryInterval`（仅 5.0）、`skipTlsVerify`、`autoReconnect`、遗嘱字段、`proxy` | `action`（`subscribe`/`unsubscribe`/`publish`）、`topic`、载荷用 `payload` 或 `binary:true` + `base64`、`subscribeQos`、`publishQos`、`retain`、`properties`（仅 5.0：`contentType`、`responseTopic`、`correlationData`、`messageExpiry`、`payloadFormat`、`userProperties`；订阅只支持 `userProperties`） | `action`、`topic`、载荷字段（`payload` 或 `binary`/`base64`/`bytes`）、`qos`、`retain`、`properties`（5.0 收到或发出属性时）、`connected`、`linkState` |
 
 代理配置统一使用 `netproxy.Config`（`internal/netproxy/netproxy.go`）：`type`（空/`direct`/`socks5`/`socks5h`/`http`/`https`）、`host`、`port`、`username`、`password`，在驱动 config 中以 `proxy` 字段嵌入。UDP 固定直连，不支持代理。
+
+超时规则统一使用 `internal/driverutil`：`ResolveTimeout(timeoutMs, fallback)` 校验上限并解析默认值，`DetachedTimeout(ctx, d)` 为需要脱离网关 120s ctx 的拨号/请求派生独立限时 ctx；各驱动只提供自己的默认超时（HTTP 30s、TCP 5s、UDP 3s）。重试目前仅 MQTT 自动重连由客户端库实现，没有跨驱动共享的重试抽象。
 
 ## 注册与测试
 

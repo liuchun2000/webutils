@@ -172,6 +172,29 @@ describe('store.sendHttpRequest', () => {
     })
   })
 
+  it('multipart 模式发送字段数组并忽略原始 body', async () => {
+    await useApp.getState().sendHttpRequest({
+      method: 'post',
+      url: 'https://example.test/upload',
+      headers: '',
+      body: 'raw-body-should-be-ignored',
+      multipart: [
+        { name: 'title', value: 'hello' },
+        { name: 'file', fileName: 'a.bin', contentType: 'application/octet-stream', base64: 'AP/+' },
+      ],
+    })
+    const data = methodCalls('session.send')[0].params as { data: Record<string, unknown> }
+    expect(data.data).toMatchObject({
+      method: 'post',
+      url: 'https://example.test/upload',
+      multipart: [
+        { name: 'title', value: 'hello' },
+        { name: 'file', fileName: 'a.bin', contentType: 'application/octet-stream', base64: 'AP/+' },
+      ],
+    })
+    expect(data.data).not.toHaveProperty('body')
+  })
+
   it('请求进行中忽略重复发送，取消时关闭会话并清理状态', async () => {
     let release: () => void = () => {}
     fakeRpc.handlers.set('session.send', () => new Promise((resolve) => {

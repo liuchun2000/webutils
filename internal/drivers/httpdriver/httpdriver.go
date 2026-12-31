@@ -13,9 +13,13 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
+	"net/textproto"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -48,13 +52,7 @@ func (d *Driver) Describe() session.Description {
 }
 
 func requestTimeout(timeoutMs int) (time.Duration, error) {
-	if timeoutMs <= 0 {
-		return defaultTimeout, nil
-	}
-	if err := driverutil.ValidateTimeoutMs(timeoutMs); err != nil {
-		return 0, err
-	}
-	return time.Duration(timeoutMs) * time.Millisecond, nil
+	return driverutil.ResolveTimeout(timeoutMs, defaultTimeout)
 }
 
 // HeaderValues 是请求头的取值列表。JSON 中既接受单个字符串（兼容既有
@@ -75,13 +73,83 @@ func (h *HeaderValues) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MultipartField 描述 multipart/form-data 的一个字段。
+// FileName 为空时是普通文本字段，内容取 Value；FileName 非空时是文件字段，
+// 内容优先取 Base64（无损传二进制），未填 Base64 时取 Value 的 UTF-8 字节。
+// ContentType 仅对文件字段生效，缺省 application/octet-stream。
+type MultipartField struct {
+	Name        string `json:"name"`
+	Value       string `json:"value,omitempty"`
+	FileName    string `json:"fileName,omitempty"`
+	ContentType string `json:"contentType,omitempty"`
+	Base64      string `json:"base64,omitempty"`
+}
+
 // Request 是前端提交的请求结构。
+// 提供 multipart 时忽略 body，由驱动生成带 boundary 的表单体并覆盖
+// Content-Type（用户手填的 multipart boundary 不可靠，统一以驱动生成的为准）。
 type Request struct {
-	Method  string                  `json:"method"`
-	URL     string                  `json:"url"`
-	Headers map[string]HeaderValues `json:"headers,omitempty"`
-	Body    string                  `json:"body,omitempty"`
-	Timeout int                     `json:"timeoutMs,omitempty"` // 默认 30s
+	Method    string                  `json:"method"`
+	URL       string                  `json:"url"`
+	Headers   map[string]HeaderValues `json:"headers,omitempty"`
+	Body      string                  `json:"body,omitempty"`
+	Multipart []MultipartField        `json:"multipart,omitempty"`
+	Timeout   int                     `json:"timeoutMs,omitempty"` // 默认 30s
+}
+
+// buildMultipartBody 按字段顺序构造 multipart/form-data 请求体与 Content-Type。
+func buildMultipartBody(fields []MultipartField) ([]byte, string, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	for i, f := range fields {
+		name := strings.TrimSpace(f.Name)
+		if name == "" {
+			return nil, "", fmt.Errorf("field %d: name is required", i+1)
+		}
+		if f.FileName != "" {
+			var data []byte
+			if f.Base64 != "" {
+				decoded, err := base64.StdEncoding.DecodeString(f.Base64)
+				if err != nil {
+					return nil, "", fmt.Errorf("field %q: invalid base64 content: %w", name, err)
+				}
+				data = decoded
+			} else {
+				data = []byte(f.Value)
+			}
+			contentType := strings.TrimSpace(f.ContentType)
+			if contentType == "" {
+				contentType = "application/octet-stream"
+			}
+			// CreateFormFile 固定写 application/octet-stream，需要自定义类型时
+			// 必须自己组装 MIMEHeader；name / filename 用 mime.FormatMediaType
+			// 转义引号与特殊字符，避免破坏 Content-Disposition 结构。
+			h := make(textproto.MIMEHeader)
+			h.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{
+				"name": name, "filename": f.FileName,
+			}))
+			h.Set("Content-Type", contentType)
+			part, err := w.CreatePart(h)
+			if err != nil {
+				return nil, "", fmt.Errorf("field %q: %w", name, err)
+			}
+			if _, err := part.Write(data); err != nil {
+				return nil, "", fmt.Errorf("field %q: %w", name, err)
+			}
+			continue
+		}
+		part, err := w.CreateFormField(name)
+		if err != nil {
+			return nil, "", fmt.Errorf("field %q: %w", name, err)
+		}
+		if _, err := part.Write([]byte(f.Value)); err != nil {
+			return nil, "", fmt.Errorf("field %q: %w", name, err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), w.FormDataContentType(), nil
 }
 
 // Response 是回推给前端的响应事件数据。
@@ -207,7 +275,18 @@ func (s *Session) Send(_ context.Context, data json.RawMessage) error {
 	// 仍能拿到真实的请求超时，而不是回落到内部 10s 默认值。
 	ctx = netproxy.WithDialTimeout(ctx, timeout)
 
-	httpReq, err := http.NewRequestWithContext(ctx, strings.ToUpper(req.Method), req.URL, strings.NewReader(req.Body))
+	var bodyReader io.Reader = strings.NewReader(req.Body)
+	contentTypeOverride := ""
+	if len(req.Multipart) > 0 {
+		multipartBody, contentType, err := buildMultipartBody(req.Multipart)
+		if err != nil {
+			s.emitError("build multipart body: " + err.Error())
+			return nil
+		}
+		bodyReader = bytes.NewReader(multipartBody)
+		contentTypeOverride = contentType
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, strings.ToUpper(req.Method), req.URL, bodyReader)
 	if err != nil {
 		s.emitError("build request: " + err.Error())
 		return nil
@@ -223,6 +302,11 @@ func (s *Session) Send(_ context.Context, data json.RawMessage) error {
 		for _, v := range values {
 			httpReq.Header.Add(k, v)
 		}
+	}
+	// multipart 的 boundary 由驱动生成，手填的 Content-Type 会导致 boundary
+	// 与服务端解析不匹配，因此无条件以驱动生成的值为准。
+	if contentTypeOverride != "" {
+		httpReq.Header.Set("Content-Type", contentTypeOverride)
 	}
 	if httpReq.Header.Get("User-Agent") == "" {
 		httpReq.Header.Set("User-Agent", "webutils/0.1")

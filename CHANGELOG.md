@@ -18,6 +18,11 @@
 
 ### 新增
 
+- UDP 二进制载荷：探测报文可传 `binary: true` + `base64` 原始字节，非 UTF-8 / 含 NUL 的响应以 Base64 无损回传；面板新增「二进制」开关。
+- HTTP `multipart/form-data` 请求体：支持文本字段与文件字段（文件以 Base64 上传，可指定 Content-Type），驱动生成 boundary 并覆盖 `Content-Type`；面板 Body 新增 Raw / Multipart 切换与字段编辑。
+- MQTT 5.0 消息属性：发布支持 Content Type、Response Topic、Correlation Data、消息过期、Payload Format 与用户属性，订阅支持用户属性；收到的属性随消息事件回传并在面板展示，低版本携带属性返回明确错误。
+- MQTT 二进制载荷：3.1/3.1.1 与 5.0 的发布均支持 `binary: true` + `base64`，收到的非 UTF-8 / 含 NUL 消息以 Base64 展示。
+- 超时工具统一到 `driverutil.ResolveTimeout` / `DetachedTimeout`（HTTP / TCP / UDP 与 WS 心跳上限共用同一套校验），减少各驱动重复逻辑。
 - HTTP 响应支持二进制 / 非 UTF-8 内容：后端以 `binary: true` + `bodyBase64` 无损回传，并返回 `sizeBytes`；响应面板默认以 Hex 预览（文本可切换），支持按原始字节导出 Body 文件（文件名优先取 `Content-Disposition`，其次取 URL 末段）。
 - HTTP 响应历史与对比：同一会话内保留最近 50 次响应（时间、方法、URL，按条数与约 16M 字符总量裁剪），响应面板可选择历史响应查看，并与基准响应对比状态、耗时、大小、最终 URL、Headers 差异与 Body 行级差异；旧会话迟到的响应事件不再覆盖当前状态。
 - 补充驱动边界测试：WebSocket 对端不读时的写阻塞超时与 Close 释放、HTTP 响应体流式读取中途取消、MQTT 断线重连后 broker 不 ACK 时的 publish 超时。

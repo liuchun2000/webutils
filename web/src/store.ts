@@ -17,6 +17,7 @@ import {
 } from './lib/eventReducer'
 import { DRIVER_HANDLERS } from './drivers/registry'
 import { parseHeaderLines } from './lib/headerLines'
+import type { MultipartFieldPayload } from './lib/httpMultipart'
 
 export type { DisconnectNotice, FrameEntry, HttpHistoryEntry, LinkDownNotice, LogEntry, MqttMessageEntry }
 
@@ -32,6 +33,7 @@ interface AppState extends EventSlice {
     url: string
     headers: string
     body: string
+    multipart?: MultipartFieldPayload[]
     timeoutMs?: number
     followRedirects?: boolean
     skipTlsVerify?: boolean
@@ -154,7 +156,10 @@ export const useApp = create<AppState>((set, get) => ({
           text: `${req.method.toUpperCase()} ${req.url}`,
         }),
       }))
-      const data: Record<string, unknown> = { method: req.method, url: req.url, headers, body: req.body || undefined }
+      const data: Record<string, unknown> = { method: req.method, url: req.url, headers }
+      // multipart 模式下由字段数组生成请求体，不再发送原始 body。
+      if (req.multipart && req.multipart.length > 0) data.multipart = req.multipart
+      else data.body = req.body || undefined
       if (req.timeoutMs && req.timeoutMs > 0) data.timeoutMs = req.timeoutMs
       const { key, config } = httpSessionConfig(req)
       const createHttpSession = async () => {

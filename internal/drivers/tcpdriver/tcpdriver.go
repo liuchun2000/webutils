@@ -60,19 +60,16 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		s.emitResult(false, "please enter a valid host and port")
 		return nil
 	}
-	if err := driverutil.ValidateTimeoutMs(p.TimeoutMs); err != nil {
+	timeout, err := driverutil.ResolveTimeout(p.TimeoutMs, 5*time.Second)
+	if err != nil {
 		return err
-	}
-	timeout := 5 * time.Second
-	if p.TimeoutMs > 0 {
-		timeout = time.Duration(p.TimeoutMs) * time.Millisecond
 	}
 	// 把请求指定的 timeout 交给统一拨号层：直连的 net.Dialer 与代理的
 	// CONNECT/SOCKS5 握手都要用它，不能沿用 netproxy 内部默认的 10s。
 	proxyCfg := s.proxy
 	proxyCfg.Timeout = timeout
 	// 派生独立 ctx，避免网关 RPC 的 120s 超时把用户设置的更长 timeoutMs 截断。
-	dialCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	dialCtx, cancel := driverutil.DetachedTimeout(ctx, timeout)
 	defer cancel()
 	c, err := proxyCfg.DialContext(dialCtx, "tcp", net.JoinHostPort(p.Host, strconv.Itoa(p.Port)))
 	if err != nil {

@@ -6,6 +6,7 @@ import { EMPTY_SAVED_PASSWORDS, updateSavedPasswords } from '../lib/sshSavedPass
 import { rpc } from '../lib/rpc'
 import { toProxyPayload } from '../lib/proxy'
 import { parseSingleHeaderLines } from '../lib/headerLines'
+import { normalizeBase64 } from '../lib/base64'
 import { buildWsSendPayload } from '../lib/wsSend'
 import { ProxyFields, useProxyState } from './ProxyFields'
 import ConnectionStatus from './ConnectionStatus'
@@ -95,6 +96,7 @@ export default function ProtocolConsole() {
   const [wsMode, setWsMode] = useSavedValue<'message' | 'shell'>('ws.mode', 'message')
   const [wsBinary, setWsBinary] = useSavedValue('ws.binary', false)
   const [payload, setPayload] = useSavedValue(`${protocol}.payload`, '')
+  const [udpBinary, setUdpBinary] = useSavedValue('udp.binary', false)
   const [timeoutMs, setTimeoutMs] = useSavedValue(`${protocol}.timeoutMs`, '3000')
   const [input, setInput] = useState('')
   const [paramsOpen, setParamsOpen] = useState(true)
@@ -186,10 +188,19 @@ export default function ProtocolConsole() {
   const probe = async () => {
     setBusy(true); setError('')
     try {
+      const probeData: Record<string, unknown> = { host, port: Number(port), timeoutMs: Number(timeoutMs) }
+      if (protocol === 'udp' && udpBinary) {
+        const normalized = normalizeBase64(payload)
+        if (normalized === null) { setError('binary content must be valid Base64 text'); return }
+        probeData.binary = true
+        probeData.base64 = normalized
+      } else {
+        probeData.payload = payload
+      }
       // TCP 驱动在 Open 阶段解析代理；UDP 不支持代理，不传该字段。
       const sessionConfig = protocol === 'tcp' ? { proxy: toProxyPayload(proxyState) } : {}
       const sid = await createSession(protocol, sessionConfig)
-      await sendSession(sid, { host, port: Number(port), payload, timeoutMs: Number(timeoutMs) })
+      await sendSession(sid, probeData)
       // 探测结果由异步事件推送，关闭会话时保留 stream，否则结果会被清空。
       await closeSession(sid, true)
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
@@ -267,7 +278,10 @@ export default function ProtocolConsole() {
     {isProbe ? <div className="flex flex-wrap items-end gap-2">
       <Field label="主机"><input value={host} onChange={e => setHost(e.target.value)} className={inputClass} /></Field>
       <Field label="端口"><input type="number" min="1" max="65535" value={port} onChange={e => setPort(e.target.value)} className={`${inputClass} w-24`} /></Field>
-      {protocol === 'udp' && <Field label="探测报文"><input value={payload} onChange={e => setPayload(e.target.value)} className={`${inputClass} w-48`} /></Field>}
+      {protocol === 'udp' && <>
+        <Field label="探测报文"><input value={payload} onChange={e => setPayload(e.target.value)} placeholder={udpBinary ? 'Base64 内容…' : ''} className={`${inputClass} w-48`} /></Field>
+        <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input type="checkbox" checked={udpBinary} onChange={e => setUdpBinary(e.target.checked)} />二进制</label>
+      </>}
       <Field label="等待 (ms)"><input type="number" value={timeoutMs} onChange={e => setTimeoutMs(e.target.value)} className={`${inputClass} w-24`} /></Field>
       <button onClick={probe} disabled={busy} className={primaryClass}>{busy ? '探测中…' : '开始探测'}</button>
       {protocol === 'tcp' && <ProxyFields state={proxyState} setters={proxySetters} summary="启用代理（TCP 经 CONNECT / SOCKS5 隧道）" />}

@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/liuchun2000/webutils/internal/driverutil"
 	"github.com/liuchun2000/webutils/internal/netproxy"
 	"github.com/liuchun2000/webutils/internal/session"
 )
 
 type Driver struct{}
 
-const maxHeartbeatMs = 3_600_000
+const maxHeartbeatMs = driverutil.MaxTimeoutMs
 
 // writeWait 是单次 WS 帧写出的上限。gorilla 默认不设写 deadline，
 // 对端不读导致发送缓冲写满时会一直阻塞并持住 writeMu（连带卡住 Close）。

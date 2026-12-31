@@ -13,9 +13,9 @@
 - 支持 TCP/UDP 端口探测、WebSocket (ws/wss) 双向交互、SSH 终端（密码 / 私钥 / ssh-agent）与 MQTT 3.1/3.1.1/5.0 客户端；HTTP/WS/SSH/TCP/MQTT 均可配置 SOCKS5 或 HTTP CONNECT 代理，UDP 不支持代理
 - 长连接面板（SSH / WebSocket / MQTT）在输出区或消息区顶部常驻连接状态条，被动断开时标注原因与时间，不会只剩一个悄悄复位的按钮
 
-HTTP 调试台的 Header 和 Body 编辑区会随窗口高度伸展。响应显示在右侧，事件日志位于请求编辑区下方。粘贴受支持的请求命令时，会自动提取 URL、请求方法、Header 和 Body；普通文本仍按原样粘贴。面板可设置请求超时、勾选「跟随重定向」与「跳过 TLS 校验」，请求进行中可点「取消」中止；同名请求头可按行重复填写并原样发送多个取值，响应头按多值逐条展示（`Set-Cookie` 不会被逗号拼接），响应体读取不完整时会在 Body 区标注读取错误。同一 HTTP 会话内保留最近 50 次响应历史（时间、方法、URL，按条数与总内容大小约 16M 字符裁剪，始终保留最新一条），可在响应面板下拉选择历史响应查看，点击「对比」与基准响应比较状态、耗时、大小、最终 URL、Headers 差异与 Body 行级差异（二进制响应只比较字节，过大文本提示导出后对比）；切换驱动、取消、清空、重连或会话配置变更会清空历史。
+HTTP 调试台的 Header 和 Body 编辑区会随窗口高度伸展。响应显示在右侧，事件日志位于请求编辑区下方。粘贴受支持的请求命令时，会自动提取 URL、请求方法、Header 和 Body；普通文本仍按原样粘贴。面板可设置请求超时、勾选「跟随重定向」与「跳过 TLS 校验」，请求进行中可点「取消」中止；同名请求头可按行重复填写并原样发送多个取值，响应头按多值逐条展示（`Set-Cookie` 不会被逗号拼接），响应体读取不完整时会在 Body 区标注读取错误。Body 可在 Raw 与 Multipart 之间切换：Multipart 模式按字段添加文本或文件（文件选完后以 Base64 提交，可指定 Content-Type，缺省 `application/octet-stream`），请求的 `Content-Type` 由驱动生成 `multipart/form-data; boundary=...` 并覆盖手填值。同一 HTTP 会话内保留最近 50 次响应历史（时间、方法、URL，按条数与总内容大小约 16M 字符裁剪，始终保留最新一条），可在响应面板下拉选择历史响应查看，点击「对比」与基准响应比较状态、耗时、大小、最终 URL、Headers 差异与 Body 行级差异（二进制响应只比较字节，过大文本提示导出后对比）；切换驱动、取消、清空、重连或会话配置变更会清空历史。
 
-顶部驱动选择器可切换协议界面。TCP 探测进行 TCP 建连；UDP 探测会发送用户指定报文并等待响应，UDP 无响应只表示结果不确定，不能据此断言端口关闭。WebSocket 提供消息和 Shell 两种交互风格，消息模式支持切换二进制发送（输入 Base64），右侧面板记录最近 1000 条应用层收发帧（方向、时间、大小、文本或二进制 Base64 内容），包括心跳和控制消息；Shell 终端仅屏蔽 `resize` 等终端控制帧，业务文本（含 `ping`/`pong`）照常输出。Shell 使用 xterm.js 转发原始按键并渲染服务端回显，默认开启本地回显（服务端也回显时可关闭），连接就绪时发送一次终端初始尺寸帧，之后忽略窗口尺寸变化。心跳周期设置为 0 可关闭；响应文本缺省与心跳消息相同（原样回显），仅与已发心跳匹配的响应才被屏蔽，消息模式可配置是否显示心跳及响应，Shell 模式强制屏蔽。WS 面板可填写握手 Headers（每行 `key: value`），并提供「跳过 TLS 校验」选项。
+顶部驱动选择器可切换协议界面。TCP 探测进行 TCP 建连；UDP 探测会发送用户指定报文（可勾选「二进制」并按 Base64 输入原始字节）并等待响应，非 UTF-8 或含 NUL 的响应以 Base64 无损展示，UDP 无响应只表示结果不确定，不能据此断言端口关闭。WebSocket 提供消息和 Shell 两种交互风格，消息模式支持切换二进制发送（输入 Base64），右侧面板记录最近 1000 条应用层收发帧（方向、时间、大小、文本或二进制 Base64 内容），包括心跳和控制消息；Shell 终端仅屏蔽 `resize` 等终端控制帧，业务文本（含 `ping`/`pong`）照常输出。Shell 使用 xterm.js 转发原始按键并渲染服务端回显，默认开启本地回显（服务端也回显时可关闭），连接就绪时发送一次终端初始尺寸帧，之后忽略窗口尺寸变化。心跳周期设置为 0 可关闭；响应文本缺省与心跳消息相同（原样回显），仅与已发心跳匹配的响应才被屏蔽，消息模式可配置是否显示心跳及响应，Shell 模式强制屏蔽。WS 面板可填写握手 Headers（每行 `key: value`），并提供「跳过 TLS 校验」选项。MQTT 发布支持二进制载荷（Base64 输入，3.1/3.1.1 与 5.0 均可）与 MQTT 5.0 消息属性（Content Type、Response Topic、Correlation Data、消息过期秒数与每行 `key: value` 的用户属性）；收到的二进制消息以 Base64 标注展示，5.0 消息属性列在消息下方，3.1/3.1.1 携带属性会返回明确错误。
 
 SSH 使用 xterm.js 终端模拟器渲染 ANSI 输出并转发原始按键，默认端口为 22，支持 PTY 尺寸同步；支持密码、私钥（PEM / OpenSSH 格式，可带口令）与本机 ssh-agent 三种认证方式，私钥与口令只保留在当前页面内存，不写入浏览器存储与连接历史，刷新或重新打开页面后需重新选择；ssh-agent 在 macOS/Linux/Unix 通过 `SSH_AUTH_SOCK` 指向的 Unix socket 连接，Windows 通过 OpenSSH Authentication Agent 的命名管道 `\\.\pipe\openssh-ssh-agent`（也兼容 `SSH_AUTH_SOCK` 指定的管道或 AF_UNIX socket），使用前需先执行 `ssh-add` 添加密钥。主机指纹信任库保存在本地服务的 `~/.webutils/ssh_known_hosts.json`（0600 原子写，浏览器与 RPC 客户端共享），首次连接自动记住指纹（TOFU）并在界面提示，后续指纹变更时阻断并要求显式确认，也可手动填写指纹启用严格校验；信任库文件损坏或版本不受支持时连接直接报错，不会静默降级为重新 TOFU；代理为可选项，支持用户名/密码。
 
@@ -132,9 +132,9 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 - **会话归属**：会话绑定到创建它的 WS 连接，连接断开时该连接名下的会话全部关闭。
 - **被动断开**：SSH 远端退出或网络中断、WebSocket 远端关闭或心跳写失败、MQTT 断线（未开启自动重连）时，驱动上报一次 `close` 事件，会话管理器回收会话（后台资源一并释放），前端按钮复位为「连接」并在输出区 / 消息区顶部的状态条标注断开时间与原因；用户主动点「断开」不产生这条说明。MQTT 开启自动重连时不上报 `close`，改用链路事件 `{"linkState":"down"|"up"}` 只驱动状态条，会话与按钮保持。
 - **前端重连**：WS 断开后前端每 1.5s 重连一次；断线时清空会话、流数据、帧记录、MQTT 消息、最后一次 HTTP 响应及其历史（以上均为运行时内存状态，`localStorage` 里的用户设置与密码按约定保留），仅保留事件日志；重连不会恢复旧会话。切换驱动、主动断开或代理配置变更时，同样会清理对应会话的运行时状态。注意这是浏览器与本地服务之间的 WS 断开；驱动侧的被动断开见上一条（MQTT 未开自动重连时会保留已收消息）。
-- **HTTP 驱动**：每个会话持有独立 CookieJar，一次会话内自动携带 Cookie（会话惰性创建并常驻）；默认不跟随 3xx 重定向（面板可勾选跟随），原样返回时响应面板显示最终 URL；Headers 中的 `Host` 用于覆盖请求主机，同名头可传字符串数组以保留重复头；响应头以 `名称 -> 取值数组` 返回；响应体超过 4MB 截断并带 `truncated` 提示，传输中断导致读取不完整时带 `readError` 说明；二进制或非 UTF-8 响应（如 GBK 页面、图片、压缩数据）以 `binary: true` + `bodyBase64` 无损回传（此时 `body` 为空），响应面板默认以 Hex 预览并可切换为有损文本视图，支持按原始字节导出 Body 文件（文件名优先取 `Content-Disposition`，其次取 URL 末段）；默认超时 30s，面板与 RPC 均可设置 `timeoutMs`（最大 1 小时）；关闭会话会取消进行中的请求。
-- **请求超时范围**：HTTP、TCP、UDP 的 `timeoutMs` 最大为 1 小时；UDP 的 `timeoutMs` 同时约束 DNS 解析/拨号与响应等待（默认 3s）；WebSocket 心跳 `heartbeatMs` 最大为 1 小时，设为 0 或负数可关闭心跳。
-- **MQTT 驱动**：`keepAlive` 默认 60s（上限 3600s）；`cleanStart`（3.1/3.1.1 对应 CleanSession）、`keepAlive`、`sessionExpiryInterval`（仅 5.0，0 表示连接关闭即结束会话，4294967295 表示永不过期）、`autoReconnect` 均可通过 RPC 配置并在界面调整（`autoReconnect` 未传时 3.1/3.1.1 视为 `false`、5.0 视为 `true`）；界面还暴露 Broker、协议版本、Client ID、账号密码、跳过 TLS 校验与遗嘱消息。5.0 的 autopaho 没有关闭重连的开关，`autoReconnect:false` 由驱动用 `close` 语义等效实现——上报断开并取消连接 ctx，后台重连随主循环退出；服务端主动 DISCONNECT 走 `OnServerDisconnect`，同样纳入判定。
+- **HTTP 驱动**：每个会话持有独立 CookieJar，一次会话内自动携带 Cookie（会话惰性创建并常驻）；默认不跟随 3xx 重定向（面板可勾选跟随），原样返回时响应面板显示最终 URL；Headers 中的 `Host` 用于覆盖请求主机，同名头可传字符串数组以保留重复头；响应头以 `名称 -> 取值数组` 返回；响应体超过 4MB 截断并带 `truncated` 提示，传输中断导致读取不完整时带 `readError` 说明；二进制或非 UTF-8 响应（如 GBK 页面、图片、压缩数据）以 `binary: true` + `bodyBase64` 无损回传（此时 `body` 为空），响应面板默认以 Hex 预览并可切换为有损文本视图，支持按原始字节导出 Body 文件（文件名优先取 `Content-Disposition`，其次取 URL 末段）；`multipart` 字段数组存在时忽略 `body`，由驱动生成带 boundary 的表单体并覆盖 `Content-Type`（文件字段内容用 Base64 传原始字节，缺省类型 `application/octet-stream`）；默认超时 30s，面板与 RPC 均可设置 `timeoutMs`（最大 1 小时）；关闭会话会取消进行中的请求。
+- **请求超时范围**：HTTP、TCP、UDP 的 `timeoutMs` 最大为 1 小时（统一由 `driverutil.ResolveTimeout` 校验与换算，TCP/UDP 拨号用 `driverutil.DetachedTimeout` 脱离网关 ctx 的 120s 上限）；UDP 的 `timeoutMs` 同时约束 DNS 解析/拨号与响应等待（默认 3s）；WebSocket 心跳 `heartbeatMs` 最大为 1 小时，设为 0 或负数可关闭心跳。
+- **MQTT 驱动**：`keepAlive` 默认 60s（上限 3600s）；`cleanStart`（3.1/3.1.1 对应 CleanSession）、`keepAlive`、`sessionExpiryInterval`（仅 5.0，0 表示连接关闭即结束会话，4294967295 表示永不过期）、`autoReconnect` 均可通过 RPC 配置并在界面调整（`autoReconnect` 未传时 3.1/3.1.1 视为 `false`、5.0 视为 `true`）；界面还暴露 Broker、协议版本、Client ID、账号密码、跳过 TLS 校验与遗嘱消息。5.0 的 autopaho 没有关闭重连的开关，`autoReconnect:false` 由驱动用 `close` 语义等效实现——上报断开并取消连接 ctx，后台重连随主循环退出；服务端主动 DISCONNECT 走 `OnServerDisconnect`，同样纳入判定。发布支持文本或二进制载荷（`binary: true` + `base64`）；5.0 的发布与订阅支持 `properties`（`contentType`、`responseTopic`、`correlationData`、`messageExpiry`、`payloadFormat`、`userProperties`，订阅只支持 `userProperties`），收到含属性的消息时事件携带 `properties`；3.1/3.1.1 不支持属性，携带非空 `properties` 会返回错误。非 UTF-8 或含 NUL 的收发载荷以 `binary: true` + `base64` + `bytes` 表示。
 - **保留条数**：事件日志 500 条，HTTP 响应历史 50 条，WebSocket 收发帧与 MQTT 消息各 1000 条，超出后丢最旧的。
 
 ## 新增一个协议驱动
@@ -158,7 +158,7 @@ WEBUTILS_PORT=9000 ./bin/webutils # 环境变量方式
 
 ## 路线图
 
-- 可选功能：MQTT 更多高级参数、UDP 二进制负载、HTTP multipart 请求体。
+- 可选功能：请求集合与环境变量、响应流式查看等效率增强。
 - 持续维护：依赖升级、发布自动化与跨平台兼容改进。
 
 ## 测试

@@ -3,7 +3,12 @@ import { useApp } from '../store'
 import { parseRequestCommand } from '../lib/requestParser'
 import { useSavedValue } from '../lib/savedSettings'
 import { toProxyPayload } from '../lib/proxy'
+import { buildMultipartFields, fileToBase64, type MultipartFieldPayload, type MultipartFieldRow } from '../lib/httpMultipart'
 import { ProxyFields, useProxyState } from './ProxyFields'
+
+const emptyRow = (): MultipartFieldRow => ({
+  name: '', value: '', isFile: false, fileName: '', contentType: '', base64: '',
+})
 
 export default function HttpConsole() {
   const sendHttpRequest = useApp((s) => s.sendHttpRequest)
@@ -14,6 +19,9 @@ export default function HttpConsole() {
   const [url, setUrl] = useSavedValue('http.url', 'https://httpbin.org/get')
   const [headers, setHeaders] = useState('')
   const [body, setBody] = useState('')
+  const [bodyMode, setBodyMode] = useState<'raw' | 'multipart'>('raw')
+  const [multipartRows, setMultipartRows] = useState<MultipartFieldRow[]>([emptyRow()])
+  const [formError, setFormError] = useState('')
   const [timeoutMs, setTimeoutMs] = useSavedValue('http.timeoutMs', '30000')
   const [followRedirects, setFollowRedirects] = useSavedValue('http.followRedirects', false)
   const [skipTlsVerify, setSkipTlsVerify] = useSavedValue('http.skipTlsVerify', false)
@@ -27,12 +35,30 @@ export default function HttpConsole() {
     setUrl(parsed.url)
     setHeaders(parsed.headers)
     setBody(parsed.body)
+    // 粘贴解析出的是原始请求体，切回 raw 模式避免被 multipart 忽略。
+    setBodyMode('raw')
+    setFormError('')
+  }
+
+  const updateRow = (index: number, patch: Partial<MultipartFieldRow>) => {
+    setMultipartRows((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)))
   }
 
   const send = () => {
     if (sending || !url.trim()) return
+    let multipart: MultipartFieldPayload[] | undefined
+    if (bodyMode === 'multipart') {
+      const built = buildMultipartFields(multipartRows)
+      if (!built.ok) {
+        setFormError(built.error)
+        return
+      }
+      multipart = built.fields
+    }
+    setFormError('')
     void sendHttpRequest({
       method, url, headers, body,
+      multipart,
       timeoutMs: Number(timeoutMs) || undefined,
       followRedirects,
       skipTlsVerify,
@@ -111,13 +137,106 @@ export default function HttpConsole() {
           />
         </div>
         <div className="flex min-h-0 flex-col">
-          <label className="mb-1 block text-xs text-zinc-500">Body</label>
-          <textarea
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-            placeholder='{"key": "value"}'
-            className="min-h-24 w-full flex-1 resize-y rounded-md border border-zinc-300 px-2 py-1.5 font-mono text-xs outline-none focus:border-teal-600"
-          />
+          <div className="mb-1 flex items-center gap-2 text-xs text-zinc-500">
+            <span>Body</span>
+            <div className="flex overflow-hidden rounded border border-zinc-300">
+              {([['raw', 'Raw'], ['multipart', 'Multipart']] as const).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => { setBodyMode(mode); setFormError('') }}
+                  className={`px-2 py-0.5 text-xs ${bodyMode === mode ? 'bg-teal-700 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-50'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {bodyMode === 'multipart' && (
+              <span className="text-zinc-400">Content-Type 由驱动自动生成（form-data + boundary）</span>
+            )}
+          </div>
+          {bodyMode === 'raw' ? (
+            <textarea
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              placeholder='{"key": "value"}'
+              className="min-h-24 w-full flex-1 resize-y rounded-md border border-zinc-300 px-2 py-1.5 font-mono text-xs outline-none focus:border-teal-600"
+            />
+          ) : (
+            <div className="flex min-h-24 flex-1 flex-col gap-2 overflow-auto rounded-md border border-zinc-300 p-2">
+              {multipartRows.map((row, index) => (
+                <div key={index} className="flex items-center gap-1.5">
+                  <input
+                    value={row.name}
+                    onChange={(e) => updateRow(index, { name: e.target.value })}
+                    placeholder="字段名"
+                    className="h-8 w-28 rounded border border-zinc-300 px-2 font-mono text-xs outline-none focus:border-teal-600"
+                  />
+                  <select
+                    value={row.isFile ? 'file' : 'text'}
+                    onChange={(e) => updateRow(index, {
+                      isFile: e.target.value === 'file', value: '', fileName: '', contentType: '', base64: '',
+                    })}
+                    className="h-8 rounded border border-zinc-300 bg-white px-1 text-xs"
+                  >
+                    <option value="text">文本</option>
+                    <option value="file">文件</option>
+                  </select>
+                  {row.isFile ? (
+                    <>
+                      <label className="flex h-8 cursor-pointer items-center rounded border border-zinc-300 bg-white px-2 text-xs text-zinc-700 hover:bg-zinc-50">
+                        选择文件
+                        <input
+                          type="file"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0]
+                            e.target.value = ''
+                            if (!file) return
+                            try {
+                              updateRow(index, { fileName: file.name, base64: await fileToBase64(file) })
+                            } catch {
+                              setFormError('failed to read file')
+                            }
+                          }}
+                        />
+                      </label>
+                      <span className="min-w-0 flex-1 truncate text-xs text-zinc-600">{row.fileName || '未选择文件'}</span>
+                      <input
+                        value={row.contentType}
+                        onChange={(e) => updateRow(index, { contentType: e.target.value })}
+                        placeholder="Content-Type（可选）"
+                        className="h-8 w-40 rounded border border-zinc-300 px-2 font-mono text-xs outline-none focus:border-teal-600"
+                      />
+                    </>
+                  ) : (
+                    <input
+                      value={row.value}
+                      onChange={(e) => updateRow(index, { value: e.target.value })}
+                      placeholder="字段值"
+                      className="h-8 min-w-0 flex-1 rounded border border-zinc-300 px-2 font-mono text-xs outline-none focus:border-teal-600"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMultipartRows((rows) => rows.length > 1 ? rows.filter((_, i) => i !== index) : [emptyRow()])}
+                    className="px-1 text-zinc-400 hover:text-red-700"
+                    title="删除字段"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={() => setMultipartRows((rows) => [...rows, emptyRow()])}
+                className="self-start rounded border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
+              >
+                添加字段
+              </button>
+            </div>
+          )}
+          {formError && <div className="mt-1 text-xs text-red-700">{formError}</div>}
         </div>
       </div>
     </div>

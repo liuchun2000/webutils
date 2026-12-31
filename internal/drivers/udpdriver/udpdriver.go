@@ -1,14 +1,18 @@
 package udpdriver
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/liuchun2000/webutils/internal/driverutil"
 	"github.com/liuchun2000/webutils/internal/session"
@@ -41,6 +45,8 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		Host      string `json:"host"`
 		Port      int    `json:"port"`
 		Payload   string `json:"payload"`
+		Binary    bool   `json:"binary"`
+		Base64    string `json:"base64"`
 		TimeoutMs int    `json:"timeoutMs"`
 	}
 	if err := json.Unmarshal(data, &p); err != nil {
@@ -50,14 +56,23 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		s.emitResult("error", "please enter a valid host and port")
 		return nil
 	}
-	if err := driverutil.ValidateTimeoutMs(p.TimeoutMs); err != nil {
+	timeout, err := driverutil.ResolveTimeout(p.TimeoutMs, 3*time.Second)
+	if err != nil {
 		return err
+	}
+	payload := []byte(p.Payload)
+	if p.Binary {
+		decoded, err := base64.StdEncoding.DecodeString(p.Base64)
+		if err != nil {
+			return fmt.Errorf("invalid base64 payload: %w", err)
+		}
+		payload = decoded
 	}
 	// UDP 拨号包含 DNS 解析；用 timeoutMs 收紧 dialCtx，避免慢解析
 	// 一直挂到网关 120s ctx 上限，而响应等待仍由下面的 socket deadline 控制。
 	// 与 tcpdriver 一致地脱离父 ctx 的 deadline，让 timeoutMs 超过 120s 时
 	// 拨号阶段也能用满用户设置的上限。
-	dialCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout(p.TimeoutMs))
+	dialCtx, cancel := driverutil.DetachedTimeout(ctx, timeout)
 	defer cancel()
 	c, err := dialer.DialContext(dialCtx, "udp", net.JoinHostPort(p.Host, strconv.Itoa(p.Port)))
 	if err != nil {
@@ -65,10 +80,10 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		return nil
 	}
 	defer c.Close()
-	if err = c.SetDeadline(time.Now().Add(timeout(p.TimeoutMs))); err != nil {
+	if err = c.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
-	if _, err = c.Write([]byte(p.Payload)); err != nil {
+	if _, err = c.Write(payload); err != nil {
 		s.emitResult("error", err.Error())
 		return nil
 	}
@@ -84,8 +99,28 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		}
 		return nil
 	}
-	s.emit(session.Event{SessionID: s.id, Driver: "udp", Type: session.EventMessage, Direction: "in", Time: time.Now(), Data: driverutil.EventJSON(map[string]any{"status": "response", "message": "收到 UDP 响应", "payload": string(buf[:n])})})
+	s.emitResponse(buf[:n])
 	return nil
+}
+
+// emitResponse 把收到的 UDP 数据上报给前端。
+// 非 UTF-8 或含 NUL 的响应按二进制处理，改用 Base64 无损传输，
+// 避免字符串编码把非法字节替换成 U+FFFD；文本响应保持 payload 字段。
+func (s *Session) emitResponse(data []byte) {
+	out := map[string]any{"status": "response", "message": "收到 UDP 响应", "bytes": len(data)}
+	if isBinaryPayload(data) {
+		out["binary"] = true
+		out["base64"] = base64.StdEncoding.EncodeToString(data)
+	} else {
+		out["payload"] = string(data)
+	}
+	s.emit(session.Event{SessionID: s.id, Driver: "udp", Type: session.EventMessage, Direction: "in", Time: time.Now(), Data: driverutil.EventJSON(out)})
+}
+
+// isBinaryPayload 判断载荷是否应按二进制处理：非合法 UTF-8 或含 NUL 字节
+// 都无法无损按文本展示。与 httpdriver 的二进制判定口径一致。
+func isBinaryPayload(data []byte) bool {
+	return !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0
 }
 
 // isPortUnreachable 判断错误是否由 ICMP port-unreachable 引起。
@@ -100,12 +135,6 @@ func isPortUnreachable(err error) bool {
 		return true
 	}
 	return false
-}
-func timeout(ms int) time.Duration {
-	if ms <= 0 {
-		return 3 * time.Second
-	}
-	return time.Duration(ms) * time.Millisecond
 }
 func (s *Session) emitResult(status, msg string) {
 	t := session.EventMessage

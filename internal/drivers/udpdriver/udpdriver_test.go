@@ -191,6 +191,82 @@ func TestSendDialIgnoresCanceledParentContext(t *testing.T) {
 	}
 }
 
+func TestSendBinaryPayloadAndBinaryResponse(t *testing.T) {
+	addr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := net.ListenUDP("udp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	sent := make(chan []byte, 1)
+	go func() {
+		buf := make([]byte, 128)
+		n, peer, err := server.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		got := append([]byte(nil), buf[:n]...)
+		sent <- got
+		// 回应包含 NUL 与非 UTF-8 字节，必须走 Base64 无损回传。
+		_, _ = server.WriteToUDP([]byte{0x00, 0xff, 0xfe, 0x01}, peer)
+	}()
+
+	events := make(chan session.Event, 1)
+	s, err := New().Open(context.Background(), "udp-test", nil, func(e session.Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Base64("AP/+") = 0x00 0xff 0xfe
+	data, _ := json.Marshal(map[string]any{
+		"host": "127.0.0.1", "port": server.LocalAddr().(*net.UDPAddr).Port,
+		"binary": true, "base64": "AP/+", "timeoutMs": 1000,
+	})
+	if err := s.Send(context.Background(), data); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-sent:
+		if string(got) != string([]byte{0x00, 0xff, 0xfe}) {
+			t.Fatalf("server received %v, want raw binary bytes", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server did not receive binary datagram")
+	}
+	select {
+	case e := <-events:
+		var result struct {
+			Status  string `json:"status"`
+			Binary  bool   `json:"binary"`
+			Base64  string `json:"base64"`
+			Bytes   int    `json:"bytes"`
+			Payload string `json:"payload"`
+		}
+		if err := json.Unmarshal(e.Data, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Status != "response" || !result.Binary || result.Base64 != "AP/+AQ==" || result.Bytes != 4 || result.Payload != "" {
+			t.Fatalf("unexpected binary response: %+v (%s)", result, e.Data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no UDP response event")
+	}
+}
+
+func TestSendRejectsInvalidBinaryBase64(t *testing.T) {
+	s, err := New().Open(context.Background(), "udp-test", nil, func(session.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := json.RawMessage(`{"host":"127.0.0.1","port":9,"binary":true,"base64":"!!!","timeoutMs":100}`)
+	if err := s.Send(context.Background(), data); err == nil || !strings.Contains(err.Error(), "invalid base64") {
+		t.Fatalf("invalid base64 error = %v, want invalid base64", err)
+	}
+}
+
 func TestSendRejectsTimeoutOverflow(t *testing.T) {
 	s, err := New().Open(context.Background(), "udp-test", nil, func(session.Event) {})
 	if err != nil {

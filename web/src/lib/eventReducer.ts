@@ -34,12 +34,23 @@ export interface LinkDownNotice {
   time: string
 }
 
+export interface MqttUserProperty {
+  key: string
+  value: string
+}
+
 export interface MqttMessageEntry {
   id: number
   time: string
   direction: 'in' | 'out' | 'none'
   topic?: string
   payload?: string
+  // 二进制载荷不走 payload，改由 base64 无损回传；bytes 为原始字节数。
+  binary?: boolean
+  base64?: string
+  bytes?: number
+  // MQTT 5.0 消息属性（contentType、responseTopic、userProperties 等）。
+  properties?: Record<string, unknown>
   qos?: number
   retain?: boolean
   action?: string
