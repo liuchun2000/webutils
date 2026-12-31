@@ -67,7 +67,7 @@
 - **主动关闭**：`session.close` 会触发一条 `close` 事件，用于前端复位按钮；驱动无需再上报 `close`。
 - **被动断开**：驱动检测到远端退出或链路中断时上报一次 `close`，`Manager` 先转发事件再回收会话。MQTT 开启自动重连时不上报 `close`，改以 `{"linkState":"down"|"up"}` 的 `message` 事件驱动状态条，会话与按钮保持；驱动在重连成功后重新下发该会话已订阅的主题。
 - **早到事件**：驱动在 `Open` 返回前发出的事件由 `Manager` 暂存，在 `open` 事件之后按序转发。
-- **SSH 主机密钥**：`config.hostKeyFingerprint` 非空时严格比对，通过后登记到共享信任库；为空时按 TOFU 自动记住首次指纹，变更时返回 `SSH 主机指纹已变更；此前信任：<旧指纹>；当前指纹：<新指纹>` 并拒绝连接，显式传入新指纹可完成更新。
+- **SSH 主机密钥**：`config.hostKeyFingerprint` 非空时严格比对，通过后登记到共享信任库；为空时按 TOFU 自动记住首次指纹，变更时返回 `SSH host key changed; previously trusted: <旧指纹>; current fingerprint: <新指纹>` 并拒绝连接，显式传入新指纹可完成更新；指纹不匹配返回 `SSH host key mismatch; current fingerprint: <指纹>`；信任库文件损坏或版本不受支持时直接返回错误，不会静默重新信任。
 - **WS 帧类型**：`session.send` 的 `data` 默认 `{"message":"..."}` 发送文本帧；`{"binary":true,"base64":"..."}` 发送二进制帧（`base64` 为标准 Base64，可为空帧）。二进制帧的 `frame` 与 `message` 事件（`out`/`in`）均带 `binary:true`、`base64` 与 `bytes`（仅 `frame`），前端按 `base64: ...` 展示。
 
 ## 限制与超时
@@ -76,5 +76,7 @@
 - 服务端每 54s 发送一次 WebSocket Ping，60s 未收到 Pong 则判定连接失效。
 - 前端在 WS 断开后每 1.5s 重连一次；断线时清空运行时会话与流数据，不恢复旧会话（浏览器本地保存的设置与凭据按约定保留）。
 - 驱动侧的超时各不相同：HTTP 默认 30s、TCP 默认 5s，HTTP / TCP / UDP 的 `timeoutMs` 与 WS 的 `heartbeatMs` 上限均为 1 小时；UDP 的 `timeoutMs` 同时约束 DNS 解析/拨号与响应等待。
+- HTTP 的响应事件 `data.headers` 为 `名称 -> []string`；请求 `data.headers` 的值可为字符串或字符串数组，用于保留重复头。HTTP 会话关闭（`session.close` 或 WS 断开）会取消该会话进行中的请求。
+- 错误文案统一为英文（校验失败、连接失败、事件 `error` 载荷等）；界面标签与协议名仍为中文展示。
 
 `cmd/e2etest` 提供了一条基于同一协议栈的最小冒烟测试（ping → info → 创建 HTTP 会话 → 请求 `/api/info` → 等待事件），默认连接 `ws://127.0.0.1:8421/ws`，可用 `-url` 指定其他地址，HTTP 闭环目标从 WS 地址推导。

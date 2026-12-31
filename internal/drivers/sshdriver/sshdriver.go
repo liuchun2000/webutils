@@ -196,11 +196,13 @@ func (s *Session) readPipe(r io.Reader) {
 		if n > 0 {
 			data := append(carry, buf[:n]...)
 			cut := completeUTF8Cut(data)
-			carry = append(carry[:0], data[cut:]...)
+			// 先序列化完整前缀再改写 carry：data 可能复用 carry 的底层数组
+			// （单次读取不超过 carry 剩余容量时），先写 carry 会覆盖 data[:cut]。
 			if cut > 0 {
 				b, _ := json.Marshal(map[string]string{"text": string(data[:cut])})
 				s.emit(session.Event{SessionID: s.id, Driver: "ssh", Type: session.EventMessage, Direction: "in", Time: time.Now(), Data: b})
 			}
+			carry = append(carry[:0], data[cut:]...)
 		}
 		if err != nil {
 			select {

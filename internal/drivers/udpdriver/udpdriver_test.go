@@ -151,6 +151,46 @@ func TestSendDialRespectsTimeoutMsWithSlowDNS(t *testing.T) {
 	}
 }
 
+func TestSendDialIgnoresCanceledParentContext(t *testing.T) {
+	// 网关 dispatch 的 ctx 带 120s deadline 且 RPC 结束即取消；拨号应只受
+	// timeoutMs 约束，与 tcpdriver 一致，不能被已取消的父 ctx 立即打断。
+	addr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := net.ListenUDP("udp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	go func() {
+		buf := make([]byte, 128)
+		n, peer, err := server.ReadFromUDP(buf)
+		if err == nil {
+			_, _ = server.WriteToUDP(buf[:n], peer)
+		}
+	}()
+	events := make(chan session.Event, 1)
+	s, err := New().Open(context.Background(), "udp-test", nil, func(e session.Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, cancel := context.WithCancel(context.Background())
+	cancel()
+	data, _ := json.Marshal(map[string]any{"host": "127.0.0.1", "port": server.LocalAddr().(*net.UDPAddr).Port, "payload": "probe", "timeoutMs": 1000})
+	if err := s.Send(parent, data); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-events:
+		if e.Type != session.EventMessage {
+			t.Fatalf("event = %s data=%s, want UDP response message", e.Type, e.Data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no UDP response event")
+	}
+}
+
 func TestSendRejectsTimeoutOverflow(t *testing.T) {
 	s, err := New().Open(context.Background(), "udp-test", nil, func(session.Event) {})
 	if err != nil {

@@ -21,7 +21,7 @@ export function buildWsSendPayload(input: string, binary: boolean): WsSendResult
   if (!binary) return { ok: true, payload: { message: input } }
   const normalized = input.replace(/\s+/g, '')
   if (!BASE64_PATTERN.test(normalized)) {
-    return { ok: false, error: '二进制内容需为有效的 Base64 文本' }
+    return { ok: false, error: 'binary content must be valid Base64 text' }
   }
   return { ok: true, payload: { binary: true, base64: normalized } }
 }

@@ -218,6 +218,20 @@ func (m *Manager) CloseByConn(ownerConnID string) {
 	}
 }
 
+// CloseAll 关闭全部活跃会话（进程收到退出信号时清理）。
+// 与 CloseByConn 并发调用时，后到者看到会话已不存在会直接返回，清理幂等。
+func (m *Manager) CloseAll() {
+	m.mu.RLock()
+	owners := make(map[string]string, len(m.sessions))
+	for id := range m.sessions {
+		owners[id] = m.owners[id]
+	}
+	m.mu.RUnlock()
+	for id, owner := range owners {
+		_ = m.Close(owner, id)
+	}
+}
+
 func (m *Manager) emit(e Event) {
 	if m.onEvent != nil {
 		m.onEvent(e)

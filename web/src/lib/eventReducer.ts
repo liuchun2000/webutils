@@ -58,11 +58,12 @@ export interface StreamEntry {
 export interface HttpResponseData {
   status: number
   statusText: string
-  headers: Record<string, string>
+  headers: Record<string, string[]>
   body: string
   durationMs: number
   finalUrl?: string
   truncated?: boolean
+  readError?: string
 }
 
 // 事件处理涉及的 zustand 状态切片，与具体事件源解耦，便于单测。
@@ -197,7 +198,7 @@ export const reduceHttpEvent: DriverEventHandlers = {
     }
     if (e.type === 'error') {
       const msg = (e.data as { message?: string })?.message ?? 'unknown error'
-      return { ...s, logs: ctx.pushLog(s.logs, { kind: 'error', text: `http 错误: ${msg}` }) }
+      return { ...s, logs: ctx.pushLog(s.logs, { kind: 'error', text: `http error: ${msg}` }) }
     }
     return s
   },

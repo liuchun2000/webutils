@@ -47,7 +47,7 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		return err
 	}
 	if p.Host == "" || p.Port < 1 || p.Port > 65535 {
-		s.emitResult("error", "请输入有效的主机和端口")
+		s.emitResult("error", "please enter a valid host and port")
 		return nil
 	}
 	if err := driverutil.ValidateTimeoutMs(p.TimeoutMs); err != nil {
@@ -55,7 +55,9 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	}
 	// UDP 拨号包含 DNS 解析；用 timeoutMs 收紧 dialCtx，避免慢解析
 	// 一直挂到网关 120s ctx 上限，而响应等待仍由下面的 socket deadline 控制。
-	dialCtx, cancel := context.WithTimeout(ctx, timeout(p.TimeoutMs))
+	// 与 tcpdriver 一致地脱离父 ctx 的 deadline，让 timeoutMs 超过 120s 时
+	// 拨号阶段也能用满用户设置的上限。
+	dialCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout(p.TimeoutMs))
 	defer cancel()
 	c, err := dialer.DialContext(dialCtx, "udp", net.JoinHostPort(p.Host, strconv.Itoa(p.Port)))
 	if err != nil {

@@ -19,7 +19,7 @@ describe('buildWsSendPayload', () => {
 
   it('rejects invalid base64', () => {
     for (const bad of ['!!!', 'AAE', 'A===', 'AB=A', 'AAEC/w=']) {
-      expect(buildWsSendPayload(bad, true)).toEqual({ ok: false, error: '二进制内容需为有效的 Base64 文本' })
+      expect(buildWsSendPayload(bad, true)).toEqual({ ok: false, error: 'binary content must be valid Base64 text' })
     }
   })
 })

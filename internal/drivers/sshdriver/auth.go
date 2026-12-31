@@ -18,7 +18,7 @@ func buildAuth(cfg Config) (ssh.AuthMethod, func(), error) {
 	switch cfg.AuthMethod {
 	case "", "password":
 		if cfg.Password == "" {
-			return nil, nil, fmt.Errorf("password 不能为空")
+			return nil, nil, fmt.Errorf("password is required")
 		}
 		return ssh.Password(cfg.Password), func() {}, nil
 	case "privateKey":
@@ -30,7 +30,7 @@ func buildAuth(cfg Config) (ssh.AuthMethod, func(), error) {
 	case "agent":
 		return agentAuth()
 	default:
-		return nil, nil, fmt.Errorf("不支持的 SSH 认证方式：%s", cfg.AuthMethod)
+		return nil, nil, fmt.Errorf("unsupported SSH auth method: %s", cfg.AuthMethod)
 	}
 }
 
@@ -38,20 +38,20 @@ func buildAuth(cfg Config) (ssh.AuthMethod, func(), error) {
 // 只有确认私钥已加密时才要求口令并用它解析。错误信息不回显私钥内容。
 func privateKeyAuth(raw, passphrase string) (ssh.AuthMethod, error) {
 	if raw == "" {
-		return nil, fmt.Errorf("privateKey 不能为空")
+		return nil, fmt.Errorf("privateKey is required")
 	}
 	signer, err := ssh.ParsePrivateKey([]byte(raw))
 	if err != nil {
 		var missing *ssh.PassphraseMissingError
 		if !errors.As(err, &missing) {
-			return nil, fmt.Errorf("解析 SSH 私钥失败：%w", err)
+			return nil, fmt.Errorf("failed to parse SSH private key: %w", err)
 		}
 		if passphrase == "" {
-			return nil, fmt.Errorf("SSH 私钥已加密，请填写私钥口令")
+			return nil, fmt.Errorf("SSH private key is encrypted; passphrase is required")
 		}
 		signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(raw), []byte(passphrase))
 		if err != nil {
-			return nil, fmt.Errorf("SSH 私钥口令错误或私钥格式不受支持")
+			return nil, fmt.Errorf("invalid SSH private key passphrase or unsupported key format")
 		}
 	}
 	return ssh.PublicKeys(signer), nil
@@ -67,11 +67,11 @@ func agentAuth() (ssh.AuthMethod, func(), error) {
 	signers, err := agent.NewClient(conn).Signers()
 	if err != nil {
 		_ = conn.Close()
-		return nil, nil, fmt.Errorf("读取 ssh-agent 密钥失败：%w", err)
+		return nil, nil, fmt.Errorf("failed to read ssh-agent keys: %w", err)
 	}
 	if len(signers) == 0 {
 		_ = conn.Close()
-		return nil, nil, fmt.Errorf("ssh-agent 中没有可用密钥，请先执行 ssh-add 添加私钥")
+		return nil, nil, fmt.Errorf("ssh-agent has no usable keys; run ssh-add to add a private key first")
 	}
 	return ssh.PublicKeys(signers...), func() { _ = conn.Close() }, nil
 }

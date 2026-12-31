@@ -15,6 +15,7 @@ import {
   type MqttMessageEntry,
 } from './lib/eventReducer'
 import { DRIVER_HANDLERS } from './drivers/registry'
+import { parseHeaderLines } from './lib/headerLines'
 
 export type { DisconnectNotice, FrameEntry, LinkDownNotice, LogEntry, MqttMessageEntry }
 
@@ -30,8 +31,12 @@ interface AppState extends EventSlice {
     url: string
     headers: string
     body: string
+    timeoutMs?: number
+    followRedirects?: boolean
+    skipTlsVerify?: boolean
     proxy?: ProxyConfig
   }) => Promise<void>
+  cancelHttpRequest: () => Promise<void>
   clearLogs: () => void
   clearResponse: () => void
   setActiveDriver: (driver: string) => void
@@ -61,8 +66,26 @@ const emitSshOutput = (text: string) => {
 const eventCtx = createEventContext({ nextId: () => ++logId, emitSshOutput })
 const pushLog = eventCtx.pushLog
 
-// 代理配置的签名：未配置代理时返回 null，与「无代理」区分为两种状态。
-const proxyKey = (p?: ProxyConfig): string | null => p ? JSON.stringify(p) : null
+// HTTP 会话配置签名：代理或重定向 / TLS 选项变化时都要重建会话，
+// 这些选项在 session.create 阶段固化为 Client/Transport 配置。
+const httpSessionConfig = (req: {
+  proxy?: ProxyConfig
+  followRedirects?: boolean
+  skipTlsVerify?: boolean
+}): { key: string; config: Record<string, unknown> } => {
+  const config: Record<string, unknown> = {}
+  if (req.proxy) config.proxy = req.proxy
+  if (req.followRedirects) config.followRedirects = true
+  if (req.skipTlsVerify) config.skipTlsVerify = true
+  return {
+    config,
+    key: JSON.stringify({
+      proxy: req.proxy ?? null,
+      followRedirects: Boolean(req.followRedirects),
+      skipTlsVerify: Boolean(req.skipTlsVerify),
+    }),
+  }
+}
 
 export const useApp = create<AppState>((set, get) => ({
   status: 'connecting',
@@ -116,31 +139,26 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   sendHttpRequest: async (req) => {
+    if (get().sending) return // 同一时刻只允许一个 HTTP 请求，避免 lastResponse 被并发覆盖
     set({ sending: true })
     try {
-      const headers: Record<string, string> = {}
-      if (req.headers.trim()) {
-        for (const line of req.headers.split('\n')) {
-          const idx = line.indexOf(':')
-          if (idx > 0) headers[line.slice(0, idx).trim()] = line.slice(idx + 1).trim()
-        }
-      }
+      const headers = parseHeaderLines(req.headers)
       set((s) => ({
         logs: pushLog(s.logs, {
           kind: 'info',
           text: `${req.method.toUpperCase()} ${req.url}`,
         }),
       }))
-      const data = { method: req.method, url: req.url, headers, body: req.body || undefined }
-      const key = proxyKey(req.proxy)
+      const data: Record<string, unknown> = { method: req.method, url: req.url, headers, body: req.body || undefined }
+      if (req.timeoutMs && req.timeoutMs > 0) data.timeoutMs = req.timeoutMs
+      const { key, config } = httpSessionConfig(req)
       const createHttpSession = async () => {
-        const config = req.proxy ? { proxy: req.proxy } : {}
         const r = await rpc.call<{ sessionId: string }>('session.create', { driver: 'http', config })
         set({ httpSessionId: r.sessionId, httpSessionProxyKey: key })
         return r.sessionId
       }
       let sid = get().httpSessionId
-      // 代理配置变更（含「从有代理改为无代理」）时，旧会话的 Transport/Tunnel 已固化，必须重建。
+      // 会话配置变更（代理、重定向、TLS 选项）时，旧会话的 Client/Transport 已固化，必须重建。
       if (sid && get().httpSessionProxyKey !== key) {
         try { await rpc.call('session.close', { sessionId: sid }) } catch { /* 会话可能已失效 */ }
         set(clearHttpRuntime())
@@ -151,7 +169,7 @@ export const useApp = create<AppState>((set, get) => ({
         await rpc.call('session.send', { sessionId: sid, data })
       } catch (err) {
         if (!(err instanceof Error) || !/session not found/.test(err.message)) throw err
-        // session not found：重建会话，重试必须带同一份代理配置。
+        // session not found：重建会话，重试必须带同一份会话配置。
         set(clearHttpRuntime())
         sid = await createHttpSession()
         await rpc.call('session.send', { sessionId: sid, data })
@@ -160,12 +178,20 @@ export const useApp = create<AppState>((set, get) => ({
       set((s) => ({
         logs: pushLog(s.logs, {
           kind: 'error',
-          text: `发送失败: ${err instanceof Error ? err.message : String(err)}`,
+          text: `send failed: ${err instanceof Error ? err.message : String(err)}`,
         }),
       }))
     } finally {
       set({ sending: false })
     }
+  },
+
+  // 取消进行中的 HTTP 请求：关闭其会话会取消驱动侧请求 ctx。
+  cancelHttpRequest: async () => {
+    const sid = get().httpSessionId
+    if (!sid) return
+    try { await rpc.call('session.close', { sessionId: sid }) } catch { /* 会话可能已失效 */ }
+    set(clearHttpRuntime())
   },
 
   clearLogs: () => set({ logs: [] }),
@@ -176,7 +202,7 @@ export const useApp = create<AppState>((set, get) => ({
     // 切换驱动：两个会话槽位都要关闭并清理，避免 HTTP 代理隧道在后端残留。
     set({ activeDriver, ...clearSessionRuntime(), ...clearHttpRuntime(), lastDisconnect: null, linkDown: null })
     if (sessionId) void rpc.call('session.close', { sessionId }).catch((err) => {
-      set((s) => ({ logs: pushLog(s.logs, { kind: 'error', text: `关闭会话失败: ${err instanceof Error ? err.message : String(err)}` }) }))
+      set((s) => ({ logs: pushLog(s.logs, { kind: 'error', text: `close session failed: ${err instanceof Error ? err.message : String(err)}` }) }))
     })
     if (httpSessionId) void rpc.call('session.close', { sessionId: httpSessionId }).catch(() => { /* 会话可能已失效 */ })
   },
@@ -185,7 +211,7 @@ export const useApp = create<AppState>((set, get) => ({
     set({ ...clearSessionRuntime(), lastDisconnect: null, linkDown: null })
     if (oldSessionId) {
       try { await rpc.call('session.close', { sessionId: oldSessionId }) }
-      catch (err) { set((s) => ({ logs: pushLog(s.logs, { kind: 'error', text: `关闭旧会话失败: ${err instanceof Error ? err.message : String(err)}` }) })) }
+      catch (err) { set((s) => ({ logs: pushLog(s.logs, { kind: 'error', text: `close previous session failed: ${err instanceof Error ? err.message : String(err)}` }) })) }
     }
     const r = await rpc.call<{ sessionId: string }>('session.create', { driver, config })
     set({ activeSessionId: r.sessionId })

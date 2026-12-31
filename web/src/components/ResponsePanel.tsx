@@ -28,14 +28,19 @@ export default function ResponsePanel({
         <div className="mb-2 text-xs text-zinc-500">Headers</div>
         <pre className="mb-3 whitespace-pre-wrap font-mono text-xs text-zinc-600">
           {Object.entries(resp.headers)
-            .map(([k, v]) => `${k}: ${v}`)
+            .flatMap(([k, values]) => values.map((v) => `${k}: ${v}`))
             .join('\n')}
         </pre>
-        <div className="mb-1 flex items-center gap-2 text-xs text-zinc-500">
+        <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
           <span>Body</span>
           {resp.truncated && (
             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">
               响应体超过 4MB，已截断
+            </span>
+          )}
+          {resp.readError && (
+            <span className="rounded bg-red-100 px-1.5 py-0.5 text-red-800">
+              Response body read error: {resp.readError}
             </span>
           )}
         </div>

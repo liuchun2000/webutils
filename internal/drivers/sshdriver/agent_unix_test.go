@@ -77,16 +77,16 @@ func TestAgentAuthEmptyKeyring(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", sock)
 	srv := startTestSSHServer(t, "", nil)
 	_, err := openWithConfig(t, srv.openConfig(t, Config{AuthMethod: "agent"}))
-	if err == nil || !strings.Contains(err.Error(), "没有可用密钥") {
-		t.Fatalf("empty agent error = %v, want 没有可用密钥", err)
+	if err == nil || !strings.Contains(err.Error(), "no usable keys") {
+		t.Fatalf("empty agent error = %v, want no usable keys", err)
 	}
 }
 
 func TestAgentAuthUnavailable(t *testing.T) {
 	srv := startTestSSHServer(t, "", nil)
 	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "missing.sock"))
-	if _, err := openWithConfig(t, srv.openConfig(t, Config{AuthMethod: "agent"})); err == nil || !strings.Contains(err.Error(), "连接 ssh-agent 失败") {
-		t.Fatalf("missing socket error = %v, want 连接 ssh-agent 失败", err)
+	if _, err := openWithConfig(t, srv.openConfig(t, Config{AuthMethod: "agent"})); err == nil || !strings.Contains(err.Error(), "failed to connect to ssh-agent") {
+		t.Fatalf("missing socket error = %v, want failed to connect to ssh-agent", err)
 	}
 	t.Setenv("SSH_AUTH_SOCK", "")
 	if _, err := openWithConfig(t, srv.openConfig(t, Config{AuthMethod: "agent"})); err == nil || !strings.Contains(err.Error(), "SSH_AUTH_SOCK") {

@@ -57,7 +57,7 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		return err
 	}
 	if p.Host == "" || p.Port < 1 || p.Port > 65535 {
-		s.emitResult(false, "请输入有效的主机和端口")
+		s.emitResult(false, "please enter a valid host and port")
 		return nil
 	}
 	if err := driverutil.ValidateTimeoutMs(p.TimeoutMs); err != nil {

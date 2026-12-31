@@ -4,6 +4,18 @@
 
 ## [未发布]
 
+### 修复
+
+- 修复 SSH 输出分块复用 carry 底层数组导致 UTF-8 前缀被覆盖的乱码问题，并补充分块回归测试。
+- HTTP 响应体读取错误不再被忽略，响应增加 `readError` 提示；多值响应头按数组返回（`Set-Cookie` 不再被逗号拼接），请求支持重复头。
+- HTTP 会话关闭会取消进行中的请求；面板新增超时、跟随重定向、跳过 TLS 校验与取消按钮；WS 面板新增握手 Headers 与跳过 TLS 校验。
+- UDP 拨号与 TCP 一致脱离网关 ctx deadline，`timeoutMs` 超过 120 秒时拨号阶段可用满上限。
+- MQTT 3.1/3.1.1 的 publish/subscribe/unsubscribe 增加写超时与 ctx 取消，避免 broker 无响应时请求永久挂起；WebSocket 写帧与关闭帧增加写 deadline。
+- SSH 信任库文件损坏或版本不受支持时显式报错，不再静默降级为 TOFU；补充网关连接断开与 `CloseAll` 的会话回收测试。
+- 服务端支持 Ctrl-C / SIGTERM 优雅退出并回收活跃会话；启动参数校验端口与主机；未知 `/api/*` 路径返回 404 JSON；`HEAD` 回环跳转与 `GET` 一致。
+- 统一校验与错误文案为英文，界面标签保持中文；HTTP 面板请求进行中忽略重复提交。
+- 修复 README 与 RPC/驱动文档中过时的行为描述。
+
 ### 新增
 
 - 英文 README（`README.en.md`）、界面截图、WS RPC 客户端示例（`examples/ws-rpc.mjs`、`docs/rpc-examples.md`）以及 FAQ 与路线图。

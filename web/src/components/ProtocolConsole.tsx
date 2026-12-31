@@ -5,6 +5,7 @@ import { buildSshAuthConfig, normalizeSshAuthMethod } from '../lib/sshAuthConfig
 import { EMPTY_SAVED_PASSWORDS, updateSavedPasswords } from '../lib/sshSavedPasswords'
 import { rpc } from '../lib/rpc'
 import { toProxyPayload } from '../lib/proxy'
+import { parseSingleHeaderLines } from '../lib/headerLines'
 import { buildWsSendPayload } from '../lib/wsSend'
 import { ProxyFields, useProxyState } from './ProxyFields'
 import ConnectionStatus from './ConnectionStatus'
@@ -88,6 +89,8 @@ export default function ProtocolConsole() {
   const [heartbeatMessage, setHeartbeatMessage] = useSavedValue('ws.heartbeatMessage', 'ping')
   const [heartbeatResponse, setHeartbeatResponse] = useSavedValue('ws.heartbeatResponse', 'pong')
   const [showHeartbeat, setShowHeartbeat] = useSavedValue('ws.showHeartbeat', false)
+  const [wsSkipTlsVerify, setWsSkipTlsVerify] = useSavedValue('ws.skipTlsVerify', false)
+  const [wsHeaders, setWsHeaders] = useSavedValue('ws.headers', '')
   const [wsLocalEcho, setWsLocalEcho] = useSavedValue('ws.localEcho', true)
   const [wsMode, setWsMode] = useSavedValue<'message' | 'shell'>('ws.mode', 'message')
   const [wsBinary, setWsBinary] = useSavedValue('ws.binary', false)
@@ -119,7 +122,7 @@ export default function ProtocolConsole() {
     try {
       if (protocol === 'ws') {
         const normalized = /^wss?:\/\//i.test(url) ? url : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${url}`
-        await createSession('ws', { url: normalized, mode: wsMode, heartbeatMs: Number(heartbeatMs) || 0, heartbeatMessage, heartbeatResponse, showHeartbeat, proxy: toProxyPayload(proxyState) })
+        await createSession('ws', { url: normalized, mode: wsMode, heartbeatMs: Number(heartbeatMs) || 0, heartbeatMessage, heartbeatResponse, showHeartbeat, skipTlsVerify: wsSkipTlsVerify, headers: parseSingleHeaderLines(wsHeaders), proxy: toProxyPayload(proxyState) })
       } else {
         const proxy = toProxyPayload(proxyState)
         const key = knownHostKey(host, Number(port))
@@ -274,6 +277,8 @@ export default function ProtocolConsole() {
       <Field label="心跳周期 (ms)"><input disabled={connected} type="number" min="0" value={heartbeatMs} onChange={e => setHeartbeatMs(e.target.value)} className={`${inputClass} w-28`} /></Field>
       <Field label="心跳内容"><input disabled={connected} value={heartbeatMessage} onChange={e => setHeartbeatMessage(e.target.value)} className={`${inputClass} w-28`} /></Field>
       <Field label="心跳响应屏蔽文本"><input disabled={connected} value={heartbeatResponse} onChange={e => setHeartbeatResponse(e.target.value)} className={`${inputClass} w-28`} /></Field>
+      <Field label="握手 Headers（每行 key: value）"><textarea disabled={connected} value={wsHeaders} onChange={e => setWsHeaders(e.target.value)} rows={1} spellCheck={false} placeholder="Authorization: Bearer …" className="h-9 w-56 resize-none rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-teal-700 disabled:bg-zinc-100" /></Field>
+      <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input disabled={connected} type="checkbox" checked={wsSkipTlsVerify} onChange={e => setWsSkipTlsVerify(e.target.checked)} />跳过 TLS 校验</label>
       {wsMode === 'shell' ? <><label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input type="checkbox" checked={wsLocalEcho} onChange={e => setWsLocalEcho(e.target.checked)} />本地回显</label><span className="flex h-9 items-center px-1 text-xs text-zinc-500">Shell 模式固定屏蔽心跳及响应</span></> : <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input disabled={connected} type="checkbox" checked={showHeartbeat} onChange={e => setShowHeartbeat(e.target.checked)} />显示心跳及响应</label>}
       <button onClick={connected ? disconnect : () => void connect()} disabled={busy} className={primaryClass}>{connected ? '断开' : '连接'}</button>
       <ProxyFields state={proxyState} setters={proxySetters} disabled={connected} summary="启用代理（WS 经 CONNECT / SOCKS5 隧道）" />
@@ -297,7 +302,7 @@ export default function ProtocolConsole() {
                     const file = e.target.files?.[0]
                     e.target.value = ''
                     if (!file) return
-                    try { setPrivateKey(await file.text()) } catch { setError('读取私钥文件失败') }
+                    try { setPrivateKey(await file.text()) } catch { setError('failed to read private key file') }
                   }} />
                 </label>
                 <span className="text-zinc-400">仅保留在当前页面内存，不保存</span>

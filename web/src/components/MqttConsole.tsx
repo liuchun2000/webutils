@@ -73,7 +73,7 @@ export default function MqttConsole() {
     // 否则会出现「列表显示已订阅、实际却收不到消息」。首次连接时列表为空，不执行。
     for (const item of subscriptions) {
       try { await sendSession(sid, { action: 'subscribe', topic: item.topic, subscribeQos: item.qos }) }
-      catch (e) { setError(`恢复订阅 ${item.topic} 失败：${e instanceof Error ? e.message : String(e)}`) }
+      catch (e) { setError(`failed to restore subscription ${item.topic}: ${e instanceof Error ? e.message : String(e)}`) }
     }
   }
   const disconnect = async () => {

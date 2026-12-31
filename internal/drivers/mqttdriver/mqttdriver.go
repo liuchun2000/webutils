@@ -96,13 +96,13 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 		return nil, err
 	}
 	if cfg.URL == "" {
-		return nil, fmt.Errorf("MQTT 地址不能为空")
+		return nil, fmt.Errorf("MQTT URL is required")
 	}
 	if cfg.Version == "" {
 		cfg.Version = "3.1.1"
 	}
 	if cfg.Version != "3.1" && cfg.Version != "3.1.1" && cfg.Version != "5.0" {
-		return nil, fmt.Errorf("不支持的 MQTT 版本 %q", cfg.Version)
+		return nil, fmt.Errorf("unsupported MQTT version %q", cfg.Version)
 	}
 	if cfg.ClientID == "" {
 		cfg.ClientID = id
@@ -115,10 +115,10 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	}
 	if cfg.WillEnabled {
 		if cfg.WillTopic == "" {
-			return nil, fmt.Errorf("启用遗嘱消息时主题不能为空")
+			return nil, fmt.Errorf("will topic is required when the will message is enabled")
 		}
 		if cfg.WillQoS > 2 {
-			return nil, fmt.Errorf("遗嘱消息 QoS 必须为 0、1 或 2")
+			return nil, fmt.Errorf("will QoS must be 0, 1 or 2")
 		}
 	}
 	if _, err := parseBrokerURL(cfg.URL); err != nil {
@@ -175,21 +175,21 @@ func (s *Session) Send(ctx context.Context, raw json.RawMessage) error {
 		return err
 	}
 	if p.Topic == "" {
-		return fmt.Errorf("topic 不能为空")
+		return fmt.Errorf("topic is required")
 	}
 	switch strings.ToLower(p.Action) {
 	case "subscribe":
 		qos := qosValue(p.SubscribeQoS, p.QoS)
 		if qos > 2 {
-			return fmt.Errorf("订阅 QoS 必须为 0、1 或 2")
+			return fmt.Errorf("subscribe QoS must be 0, 1 or 2")
 		}
 		if s.version == "5.0" {
 			_, err := s.v5.Subscribe(ctx, &paho5msg.Subscribe{Subscriptions: []paho5msg.SubscribeOptions{{Topic: p.Topic, QoS: qos}}})
 			if err != nil {
 				return err
 			}
-		} else if token := s.legacy.Subscribe(p.Topic, qos, nil); token.Wait() && token.Error() != nil {
-			return token.Error()
+		} else if err := waitToken(ctx, s.legacy.Subscribe(p.Topic, qos, nil)); err != nil {
+			return err
 		}
 		s.addSubscription(p.Topic, qos)
 		s.emitJSON(session.EventMessage, "out", map[string]any{"action": "subscribe", "topic": p.Topic, "qos": qos})
@@ -199,29 +199,40 @@ func (s *Session) Send(ctx context.Context, raw json.RawMessage) error {
 			if err != nil {
 				return err
 			}
-		} else if token := s.legacy.Unsubscribe(p.Topic); token.Wait() && token.Error() != nil {
-			return token.Error()
+		} else if err := waitToken(ctx, s.legacy.Unsubscribe(p.Topic)); err != nil {
+			return err
 		}
 		s.removeSubscription(p.Topic)
 		s.emitJSON(session.EventMessage, "out", map[string]any{"action": "unsubscribe", "topic": p.Topic})
 	case "publish":
 		qos := qosValue(p.PublishQoS, p.QoS)
 		if qos > 2 {
-			return fmt.Errorf("发布 QoS 必须为 0、1 或 2")
+			return fmt.Errorf("publish QoS must be 0, 1 or 2")
 		}
 		if s.version == "5.0" {
 			_, err := s.v5.Publish(ctx, &paho5msg.Publish{Topic: p.Topic, Payload: []byte(p.Payload), QoS: qos, Retain: p.Retain})
 			if err != nil {
 				return err
 			}
-		} else if token := s.legacy.Publish(p.Topic, qos, p.Retain, p.Payload); token.Wait() && token.Error() != nil {
-			return token.Error()
+		} else if err := waitToken(ctx, s.legacy.Publish(p.Topic, qos, p.Retain, p.Payload)); err != nil {
+			return err
 		}
 		s.emitJSON(session.EventMessage, "out", map[string]any{"action": "publish", "topic": p.Topic, "payload": p.Payload, "qos": qos, "retain": p.Retain})
 	default:
-		return fmt.Errorf("不支持的 MQTT 操作 %q", p.Action)
+		return fmt.Errorf("unsupported MQTT action %q", p.Action)
 	}
 	return nil
+}
+
+// waitToken 等待 legacy paho 操作完成，同时尊重调用方 ctx：库的 token.Wait()
+// 在没有 WriteTimeout 或 broker 不 ACK 时会无限阻塞，不能让 RPC 一起挂死。
+func waitToken(ctx context.Context, token paho.Token) error {
+	select {
+	case <-token.Done():
+		return token.Error()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *Session) Close() error {
@@ -280,7 +291,7 @@ func (s *Session) resubscribeV5(ctx context.Context, cm *paho5.ConnectionManager
 		return
 	}
 	if _, err := cm.Subscribe(ctx, &paho5msg.Subscribe{Subscriptions: subs}); err != nil {
-		s.emitError(fmt.Errorf("重连后恢复订阅失败：%w", err))
+		s.emitError(fmt.Errorf("failed to restore subscriptions after reconnect: %w", err))
 	}
 }
 
@@ -288,7 +299,7 @@ func (s *Session) resubscribeV5(ctx context.Context, cm *paho5.ConnectionManager
 func (s *Session) resubscribeLegacy(client paho.Client) {
 	for _, sub := range s.snapshotSubscriptions() {
 		if token := client.Subscribe(sub.Topic, sub.QoS, nil); token.Wait() && token.Error() != nil {
-			s.emitError(fmt.Errorf("重连后恢复订阅 %s 失败：%w", sub.Topic, token.Error()))
+			s.emitError(fmt.Errorf("failed to restore subscription %s after reconnect: %w", sub.Topic, token.Error()))
 		}
 	}
 }
@@ -310,6 +321,9 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 	// 默认 30s 的 CONNACK 等待会让失败的后台连接 goroutine 多存活 20s；
 	// 与整体 connectTimeout 对齐，保证 Open 返回后 goroutine 很快退出。
 	o.SetConnectTimeout(connectTimeout)
+	// paho 默认 WriteTimeout=0（永不超时），网络写阻塞会让后台 goroutine 挂死；
+	// 与连接阶段共用 connectTimeout，给阻塞写一个上界。
+	o.SetWriteTimeout(connectTimeout)
 	if cfg.WillEnabled {
 		o.SetWill(cfg.WillTopic, cfg.WillPayload, cfg.WillQoS, cfg.WillRetain)
 	}
@@ -387,7 +401,7 @@ func openLegacy(ctx context.Context, id string, cfg Config, emit session.EventHa
 		if s.legacyDialCancel != nil {
 			s.legacyDialCancel()
 		}
-		return nil, fmt.Errorf("MQTT 连接超时")
+		return nil, fmt.Errorf("MQTT connect timed out")
 	}
 	if err := token.Error(); err != nil {
 		if s.legacyDialCancel != nil {
@@ -523,7 +537,7 @@ func openV5(ctx context.Context, id string, cfg Config, emit session.EventHandle
 func parseBrokerURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || (u.Scheme != "mqtt" && u.Scheme != "mqtts") {
-		return nil, fmt.Errorf("MQTT 地址必须是 mqtt://host:port 或 mqtts://host:port")
+		return nil, fmt.Errorf("MQTT URL must be mqtt://host:port or mqtts://host:port")
 	}
 	return u, nil
 }

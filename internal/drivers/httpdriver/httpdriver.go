@@ -9,6 +9,7 @@ package httpdriver
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -35,7 +36,11 @@ func (d *Driver) Name() string { return "http" }
 func (d *Driver) Describe() session.Description {
 	return session.Description{
 		Name: "http", Label: "HTTP/HTTPS", SupportsProxy: true,
-		Config: []session.ConfigField{session.ProxyConfigFields()},
+		Config: []session.ConfigField{
+			session.ProxyConfigFields(),
+			{Name: "followRedirects", Type: "boolean", Default: false},
+			{Name: "skipTlsVerify", Type: "boolean", Default: false},
+		},
 	}
 }
 
@@ -49,29 +54,51 @@ func requestTimeout(timeoutMs int) (time.Duration, error) {
 	return time.Duration(timeoutMs) * time.Millisecond, nil
 }
 
+// HeaderValues 是请求头的取值列表。JSON 中既接受单个字符串（兼容既有
+// RPC 客户端），也接受字符串数组（支持同名重复头，如多个 Cookie/Accept）。
+type HeaderValues []string
+
+func (h *HeaderValues) UnmarshalJSON(data []byte) error {
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		*h = HeaderValues{single}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return err
+	}
+	*h = many
+	return nil
+}
+
 // Request 是前端提交的请求结构。
 type Request struct {
-	Method  string            `json:"method"`
-	URL     string            `json:"url"`
-	Headers map[string]string `json:"headers,omitempty"`
-	Body    string            `json:"body,omitempty"`
-	Timeout int               `json:"timeoutMs,omitempty"` // 默认 30s
+	Method  string                  `json:"method"`
+	URL     string                  `json:"url"`
+	Headers map[string]HeaderValues `json:"headers,omitempty"`
+	Body    string                  `json:"body,omitempty"`
+	Timeout int                     `json:"timeoutMs,omitempty"` // 默认 30s
 }
 
 // Response 是回推给前端的响应事件数据。
+// Headers 保留每个响应头的全部取值，避免 Set-Cookie 等不可逗号合并的头被误拼。
 type Response struct {
-	Status     int               `json:"status"`
-	StatusText string            `json:"statusText"`
-	Headers    map[string]string `json:"headers"`
-	Body       string            `json:"body"`
-	DurationMs int64             `json:"durationMs"`
-	FinalURL   string            `json:"finalUrl"`
-	Truncated  bool              `json:"truncated"`
+	Status     int                 `json:"status"`
+	StatusText string              `json:"statusText"`
+	Headers    map[string][]string `json:"headers"`
+	Body       string              `json:"body"`
+	DurationMs int64               `json:"durationMs"`
+	FinalURL   string              `json:"finalUrl"`
+	Truncated  bool                `json:"truncated"`
+	ReadError  string              `json:"readError,omitempty"`
 }
 
 func (d *Driver) Open(_ context.Context, id string, raw json.RawMessage, emit session.EventHandler) (session.Session, error) {
 	var cfg struct {
-		Proxy netproxy.Config `json:"proxy"`
+		Proxy           netproxy.Config `json:"proxy"`
+		FollowRedirects bool            `json:"followRedirects"`
+		SkipTLSVerify   bool            `json:"skipTlsVerify"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -85,16 +112,26 @@ func (d *Driver) Open(_ context.Context, id string, raw json.RawMessage, emit se
 	if err != nil {
 		return nil, err
 	}
+	if cfg.SkipTLSVerify {
+		// #nosec G402 -- 用户显式选择跳过证书校验（调试自签名或内网 HTTPS 目标）
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{
 		Jar:       jar,
 		Transport: transport,
-		// 调试工具：不跟随重定向，把 3xx 原样呈现给用户
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			if cfg.FollowRedirects {
+				return nil // 交给标准库默认策略（最多 10 跳）
+			}
+			// 调试工具默认不跟随重定向，把 3xx 原样呈现给用户
 			return http.ErrUseLastResponse
 		},
 	}
-	s := &Session{id: id, client: client, emit: emit}
+	// 会话级 ctx 仅用于在 Close 时取消进行中的请求；不复用 Open 的网关 ctx，
+	// 因为它会在 session.create 返回后被取消。
+	baseCtx, cancel := context.WithCancel(context.Background())
+	s := &Session{id: id, client: client, emit: emit, ctx: baseCtx, cancel: cancel}
 	return s, nil
 }
 
@@ -102,12 +139,14 @@ type Session struct {
 	id     string
 	client *http.Client
 	emit   session.EventHandler
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func (s *Session) ID() string     { return s.id }
 func (s *Session) Driver() string { return "http" }
 
-func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
+func (s *Session) Send(_ context.Context, data json.RawMessage) error {
 	var req Request
 	if err := json.Unmarshal(data, &req); err != nil {
 		s.emitError("invalid request payload: " + err.Error())
@@ -122,7 +161,8 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	}
 	// 派生独立 ctx：网关 dispatch 的 120s deadline 不能截断用户指定的更长
 	// timeoutMs（最大 1 小时），与 tcpdriver 的拨号 ctx 处理一致。
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	// 同时挂在会话级 ctx 上，session.close 能取消进行中的请求。
+	ctx, cancel := context.WithTimeout(s.ctx, timeout)
 	defer cancel()
 	// Go 1.21+ 的 http.Transport 用 WithoutCancel 派生拨号 ctx，会丢掉
 	// deadline；把 timeoutMs 放进 ctx value，让 netproxy 的 DialContext
@@ -134,13 +174,17 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 		s.emitError("build request: " + err.Error())
 		return nil
 	}
-	for k, v := range req.Headers {
+	for k, values := range req.Headers {
 		// Go 的 http.Request 将 Host 单独存放，Header.Set("Host") 会被忽略。
 		if strings.EqualFold(k, "Host") {
-			httpReq.Host = v
+			if len(values) > 0 {
+				httpReq.Host = values[0]
+			}
 			continue
 		}
-		httpReq.Header.Set(k, v)
+		for _, v := range values {
+			httpReq.Header.Add(k, v)
+		}
 	}
 	if httpReq.Header.Get("User-Agent") == "" {
 		httpReq.Header.Set("User-Agent", "webutils/0.1")
@@ -158,16 +202,21 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 	}
 	defer resp.Body.Close()
 	// 多读 1 字节用于判断是否存在超出上限的内容，避免静默截断被误认为完整响应。
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	truncated := len(body) > maxResponseBytes
 	if truncated {
 		body = body[:maxResponseBytes]
 	}
+	// 读取错误（如服务端提前断连）不能静默吞掉，否则不完整响应体看起来像完整结果。
+	readError := ""
+	if readErr != nil && !truncated {
+		readError = readErr.Error()
+	}
 	duration := time.Since(start).Milliseconds()
 
-	headers := make(map[string]string, len(resp.Header))
-	for k := range resp.Header {
-		headers[k] = strings.Join(resp.Header.Values(k), ", ")
+	headers := make(map[string][]string, len(resp.Header))
+	for k, values := range resp.Header {
+		headers[k] = append([]string(nil), values...)
 	}
 
 	s.emit(session.Event{
@@ -181,12 +230,16 @@ func (s *Session) Send(ctx context.Context, data json.RawMessage) error {
 			DurationMs: duration,
 			FinalURL:   resp.Request.URL.String(),
 			Truncated:  truncated,
+			ReadError:  readError,
 		}),
 	})
 	return nil
 }
 
 func (s *Session) Close() error {
+	if s.cancel != nil {
+		s.cancel()
+	}
 	s.client.CloseIdleConnections()
 	return nil
 }

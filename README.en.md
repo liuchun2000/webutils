@@ -9,9 +9,9 @@ A local network utility suite: a single binary serving a local Web UI. All proto
 - No login: start the binary and open `http://localhost:8421/` in your browser. Page requests via `127.0.0.1` redirect to `localhost` so browser-local data such as SSH connection history is not split across origins.
 - Six pluggable protocol drivers: HTTP/HTTPS, TCP, UDP, WebSocket (`ws`/`wss`), SSH, and MQTT 3.1 / 3.1.1 / 5.0.
 - Optional proxies (`socks5h`, `socks5`, `http` CONNECT, `https` CONNECT) for HTTP, WS, SSH, TCP and MQTT. UDP is direct-only.
-- HTTP console auto-fills from pasted `curl`, `fetch` / Node.js `fetch`, and PowerShell commands; shows final URL, headers, body, and a truncation notice when the response exceeds 4 MB.
-- SSH supports password, PEM/OpenSSH private key (optionally passphrase-protected), and local `ssh-agent`; host keys use TOFU with a server-side trust store and change blocking.
-- WebSocket supports text and binary (Base64) frames, configurable heartbeat, and a frame log; MQTT supports subscriptions, QoS, retained messages, wills, and subscription recovery after automatic reconnect.
+- HTTP console auto-fills from pasted `curl`, `fetch` / Node.js `fetch`, and PowerShell commands; shows final URL, headers (multi-value headers such as `Set-Cookie` are kept separate), body, a truncation notice above 4 MB, and a body read-error warning when a response is cut short. The panel supports request timeout, follow-redirects, skip-TLS-verification, cancel-in-flight, and repeated request headers.
+- SSH supports password, PEM/OpenSSH private key (optionally passphrase-protected), and local `ssh-agent`; host keys use TOFU with a server-side trust store and change blocking. A corrupted or unsupported trust store is reported as an error instead of silently falling back to TOFU.
+- WebSocket supports text and binary (Base64) frames, configurable heartbeat, handshake headers, skip-TLS-verification, and a frame log; MQTT supports subscriptions, QoS, retained messages, wills, and subscription recovery after automatic reconnect.
 - Command history, connection history, saved panel parameters, and persistent connection status bars for long-lived sessions.
 
 ## Screenshots

@@ -27,7 +27,7 @@ func openAgentConn() (io.ReadWriteCloser, error) {
 	}
 	conn, err := openWindowsPipe(windowsAgentPipe)
 	if err != nil {
-		return nil, fmt.Errorf("连接 Windows ssh-agent 失败（请确认 OpenSSH Authentication Agent 服务已启动）：%w", err)
+		return nil, fmt.Errorf("failed to connect to Windows ssh-agent (make sure the OpenSSH Authentication Agent service is running): %w", err)
 	}
 	return conn, nil
 }

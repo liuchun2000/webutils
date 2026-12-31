@@ -188,7 +188,7 @@ func TestCustomHostHeader(t *testing.T) {
 	}
 	body, _ := json.Marshal(Request{
 		URL:     srv.URL,
-		Headers: map[string]string{"Host": "example.test:8443", "X-Trace": "1"},
+		Headers: map[string]HeaderValues{"Host": {"example.test:8443"}, "X-Trace": {"1"}},
 	})
 	if err := s.Send(context.Background(), body); err != nil {
 		t.Fatal(err)
@@ -215,5 +215,201 @@ func TestCustomHostHeader(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("server did not receive request")
+	}
+}
+
+func openTestHTTPSession(t *testing.T, cfg string) (*Session, chan session.Event) {
+	t.Helper()
+	events := make(chan session.Event, 8)
+	s, err := New().Open(context.Background(), "http-test", json.RawMessage(cfg), func(e session.Event) {
+		events <- e
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.(*Session), events
+}
+
+func TestHeaderValuesAcceptStringAndArray(t *testing.T) {
+	var req Request
+	if err := json.Unmarshal([]byte(`{"url":"http://example.com","headers":{"X-One":"1","Cookie":["a=1","b=2"]}}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	if got := req.Headers["X-One"]; len(got) != 1 || got[0] != "1" {
+		t.Fatalf("string header decoded as %v", got)
+	}
+	if got := req.Headers["Cookie"]; len(got) != 2 || got[0] != "a=1" || got[1] != "b=2" {
+		t.Fatalf("array header decoded as %v", got)
+	}
+}
+
+func TestDuplicateRequestAndResponseHeaders(t *testing.T) {
+	type received struct{ cookies, accepts []string }
+	gotReq := make(chan received, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotReq <- received{cookies: r.Header.Values("Cookie"), accepts: r.Header.Values("Accept")}
+		w.Header().Add("Set-Cookie", "a=1; Path=/")
+		w.Header().Add("Set-Cookie", "b=2; Expires=Wed, 21 Oct 2015 07:28:00 GMT")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	s, events := openTestHTTPSession(t, `{}`)
+	body := `{"url":"` + srv.URL + `","headers":{"Cookie":["a=1","b=2"],"Accept":["text/html","application/json"]}}`
+	if err := s.Send(context.Background(), json.RawMessage(body)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-events:
+		var resp Response
+		if err := json.Unmarshal(e.Data, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if got := resp.Headers["Set-Cookie"]; len(got) != 2 {
+			t.Fatalf("Set-Cookie headers = %v, want 2 separate values", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no response event")
+	}
+	select {
+	case r := <-gotReq:
+		if len(r.cookies) != 2 || len(r.accepts) != 2 {
+			t.Fatalf("server got Cookie=%v Accept=%v, want duplicate headers preserved", r.cookies, r.accepts)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server did not receive request")
+	}
+}
+
+func TestResponseReadErrorIsReported(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("partial"))
+	}))
+	defer srv.Close()
+
+	s, events := openTestHTTPSession(t, `{}`)
+	body, _ := json.Marshal(Request{URL: srv.URL})
+	if err := s.Send(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-events:
+		if e.Type != session.EventMessage {
+			t.Fatalf("event type = %s, want message; data=%s", e.Type, e.Data)
+		}
+		var resp Response
+		if err := json.Unmarshal(e.Data, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.ReadError == "" {
+			t.Fatalf("readError empty for truncated transport body: %+v", resp)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no response event")
+	}
+}
+
+func TestFollowRedirectsConfig(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/final", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("done"))
+	}))
+	defer srv.Close()
+
+	// 默认不跟随重定向：原样返回 302
+	s, events := openTestHTTPSession(t, `{}`)
+	body, _ := json.Marshal(Request{URL: srv.URL + "/start"})
+	if err := s.Send(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	var resp Response
+	if err := json.Unmarshal((<-events).Data, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != http.StatusFound {
+		t.Fatalf("default status = %d, want 302", resp.Status)
+	}
+
+	// followRedirects=true 时跟随到最终地址
+	s2, events2 := openTestHTTPSession(t, `{"followRedirects":true}`)
+	if err := s2.Send(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	var resp2 Response
+	if err := json.Unmarshal((<-events2).Data, &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if resp2.Status != http.StatusOK || resp2.Body != "done" || resp2.FinalURL != srv.URL+"/final" {
+		t.Fatalf("redirected response = %+v", resp2)
+	}
+}
+
+func TestSkipTLSVerifyConfig(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	body, _ := json.Marshal(Request{URL: srv.URL})
+
+	// 默认严格校验：自签名证书应失败
+	s, events := openTestHTTPSession(t, `{}`)
+	if err := s.Send(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	if e := <-events; e.Type != session.EventError {
+		t.Fatalf("default TLS event = %s, want error", e.Type)
+	}
+
+	// skipTlsVerify=true 时应能完成请求
+	s2, events2 := openTestHTTPSession(t, `{"skipTlsVerify":true}`)
+	if err := s2.Send(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	if e := <-events2; e.Type != session.EventMessage {
+		t.Fatalf("skipTlsVerify event = %s, want message; data=%s", e.Type, e.Data)
+	}
+}
+
+func TestCloseCancelsInFlightRequest(t *testing.T) {
+	started := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	s, events := openTestHTTPSession(t, `{}`)
+	body, _ := json.Marshal(Request{URL: srv.URL, Timeout: 30_000})
+	done := make(chan error, 1)
+	go func() { done <- s.Send(context.Background(), body) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("request never reached server")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not cancel in-flight request")
+	}
+	select {
+	case e := <-events:
+		if e.Type != session.EventError {
+			t.Fatalf("cancelled request event = %s, want error", e.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no error event for cancelled request")
 	}
 }

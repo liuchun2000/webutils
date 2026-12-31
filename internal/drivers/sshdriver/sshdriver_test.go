@@ -77,6 +77,44 @@ func TestReadPipeStitchesSplitUTF8(t *testing.T) {
 	}
 }
 
+// chunkReader 按给定分块返回数据，模拟 SSH 通道以小包分片送达的场景。
+type chunkReader struct {
+	chunks [][]byte
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	if len(r.chunks) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.chunks[0])
+	r.chunks = r.chunks[1:]
+	return n, nil
+}
+
+func TestReadPipeKeepsPrefixWhenCarryArrayIsReused(t *testing.T) {
+	// 第一块留下 2 字节 carry；第二块补齐当前字符后还带下一个字符的首字节。
+	// 此前的实现先改写 carry 再读取 data[:cut]，会覆盖已读前缀导致乱码。
+	src := []byte("汉a中") // 7 字节：汉(3) + a(1) + 中(3)
+	events := make(chan session.Event, 8)
+	s := &Session{id: "ssh-test", emit: func(e session.Event) { events <- e }, done: make(chan struct{})}
+	s.readPipe(&chunkReader{chunks: [][]byte{src[:2], src[2:5], src[5:]}})
+	close(events)
+	var text string
+	for e := range events {
+		if e.Type != session.EventMessage {
+			continue
+		}
+		var d map[string]string
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		text += d["text"]
+	}
+	if text != "汉a中" {
+		t.Fatalf("stitched output = %q, want %q", text, "汉a中")
+	}
+}
+
 func TestReadPipeEmitsCloseOnEOF(t *testing.T) {
 	// 远端关闭（EOF）属于被动断开，必须上报 close，前端才能复位连接按钮。
 	events := make(chan session.Event, 8)

@@ -162,8 +162,8 @@ func TestPasswordAuth(t *testing.T) {
 func TestPasswordAuthValidation(t *testing.T) {
 	srv := startTestSSHServer(t, "secret", nil)
 	cfg := srv.openConfig(t, Config{})
-	if _, err := openWithConfig(t, cfg); err == nil || !strings.Contains(err.Error(), "password 不能为空") {
-		t.Fatalf("empty password error = %v, want password 不能为空", err)
+	if _, err := openWithConfig(t, cfg); err == nil || !strings.Contains(err.Error(), "password is required") {
+		t.Fatalf("empty password error = %v, want password is required", err)
 	}
 }
 
@@ -192,12 +192,12 @@ func TestEncryptedPrivateKeyAuth(t *testing.T) {
 	_ = sess.Close()
 
 	cfg := srv.openConfig(t, Config{AuthMethod: "privateKey", PrivateKey: privateKey})
-	if _, err := openWithConfig(t, cfg); err == nil || !strings.Contains(err.Error(), "已加密") {
-		t.Fatalf("missing passphrase error = %v, want 已加密", err)
+	if _, err := openWithConfig(t, cfg); err == nil || !strings.Contains(err.Error(), "passphrase is required") {
+		t.Fatalf("missing passphrase error = %v, want passphrase is required", err)
 	}
 	cfg = srv.openConfig(t, Config{AuthMethod: "privateKey", PrivateKey: privateKey, PrivateKeyPassphrase: "wrong"})
-	if _, err := openWithConfig(t, cfg); err == nil || !strings.Contains(err.Error(), "口令错误") {
-		t.Fatalf("wrong passphrase error = %v, want 口令错误", err)
+	if _, err := openWithConfig(t, cfg); err == nil || !strings.Contains(err.Error(), "invalid SSH private key passphrase") {
+		t.Fatalf("wrong passphrase error = %v, want invalid passphrase", err)
 	}
 }
 
@@ -208,9 +208,9 @@ func TestPrivateKeyAuthValidation(t *testing.T) {
 		cfg  Config
 		want string
 	}{
-		{"empty key", Config{AuthMethod: "privateKey"}, "privateKey 不能为空"},
-		{"invalid key", Config{AuthMethod: "privateKey", PrivateKey: "not-a-key"}, "解析 SSH 私钥失败"},
-		{"unknown method", Config{AuthMethod: "kerberos"}, "不支持的 SSH 认证方式"},
+		{"empty key", Config{AuthMethod: "privateKey"}, "privateKey is required"},
+		{"invalid key", Config{AuthMethod: "privateKey", PrivateKey: "not-a-key"}, "failed to parse SSH private key"},
+		{"unknown method", Config{AuthMethod: "kerberos"}, "unsupported SSH auth method"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

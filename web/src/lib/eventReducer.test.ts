@@ -40,7 +40,7 @@ describe('reduceSessionEvent', () => {
     expect(s1.logs.at(-1)?.text).toBe('HTTP 响应')
 
     const s2 = apply(mk('http', 'error', 'http-1', { message: 'boom' }))
-    expect(s2.logs.at(-1)?.text).toContain('http 错误: boom')
+    expect(s2.logs.at(-1)?.text).toContain('http error: boom')
   })
 
   it('sets active session on open and reports disconnect reason on passive close', () => {

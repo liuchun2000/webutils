@@ -26,8 +26,8 @@ describe('buildSshAuthConfig', () => {
   })
 
   it('validates required credentials per method', () => {
-    expect(() => buildSshAuthConfig({ ...base, password: '' })).toThrow('请填写 SSH 密码')
-    expect(() => buildSshAuthConfig({ ...base, authMethod: 'privateKey', privateKey: '   ' })).toThrow('请填写或选择 SSH 私钥')
+    expect(() => buildSshAuthConfig({ ...base, password: '' })).toThrow('SSH password is required')
+    expect(() => buildSshAuthConfig({ ...base, authMethod: 'privateKey', privateKey: '   ' })).toThrow('SSH private key is required')
   })
 })
 

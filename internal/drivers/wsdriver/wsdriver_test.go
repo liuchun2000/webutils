@@ -25,6 +25,33 @@ func TestOpenRejectsHeartbeatOverflow(t *testing.T) {
 	}
 }
 
+func TestSkipTLSVerify(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _, _ = c.ReadMessage()
+	}))
+	defer server.Close()
+	url := "wss" + strings.TrimPrefix(server.URL, "https")
+
+	// 默认严格校验自签名证书应失败
+	cfg, _ := json.Marshal(Config{URL: url})
+	if _, err := New().Open(context.Background(), "ws-tls", cfg, func(session.Event) {}); err == nil {
+		t.Fatal("Open accepted a self-signed certificate without skipTlsVerify")
+	}
+
+	cfg, _ = json.Marshal(Config{URL: url, SkipTLSVerify: true})
+	s, err := New().Open(context.Background(), "ws-tls", cfg, func(session.Event) {})
+	if err != nil {
+		t.Fatalf("skipTlsVerify should allow self-signed wss: %v", err)
+	}
+	_ = s.Close()
+}
+
 func TestHeartbeatEchoIsHiddenWhenDisabled(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

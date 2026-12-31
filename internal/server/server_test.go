@@ -52,18 +52,27 @@ func TestSpaFallback(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("missing asset status = %d, want 404", rec.Code)
 	}
+
+	// 未知 API 路径返回 404 JSON，而不是被 SPA 兜底成 index.html 200。
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/unknown", nil))
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "<html>") {
+		t.Fatalf("unknown api = %d %q, want 404 without index.html", rec.Code, rec.Body.String())
+	}
 }
 
 func TestCanonicalLoopbackHost(t *testing.T) {
 	h := newTestHandler()
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9421/some/route?tab=ssh", nil)
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302", rec.Code)
-	}
-	if got, want := rec.Header().Get("Location"), "http://localhost:9421/some/route?tab=ssh"; got != want {
-		t.Fatalf("Location = %q, want %q", got, want)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "http://127.0.0.1:9421/some/route?tab=ssh", nil)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusFound {
+			t.Fatalf("%s status = %d, want 302", method, rec.Code)
+		}
+		if got, want := rec.Header().Get("Location"), "http://localhost:9421/some/route?tab=ssh"; got != want {
+			t.Fatalf("%s Location = %q, want %q", method, got, want)
+		}
 	}
 }
 

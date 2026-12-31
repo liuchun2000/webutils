@@ -127,6 +127,22 @@ func (g *Gateway) onSessionEvent(e session.Event) {
 	}
 }
 
+// Shutdown 关闭全部已建立的 WS 连接，用于进程退出时触发各连接的会话清理。
+// 只负责关闭底层连接；归属会话的回收沿正常断连路径由 readLoop 的 defer 完成。
+func (g *Gateway) Shutdown() {
+	g.mu.Lock()
+	conns := make([]*connWrap, 0, len(g.conns))
+	for _, c := range g.conns {
+		conns = append(conns, c)
+	}
+	g.mu.Unlock()
+	for _, c := range conns {
+		c.writeMu.Lock()
+		_ = c.conn.Close()
+		c.writeMu.Unlock()
+	}
+}
+
 // Handler 返回挂载到 /ws 的 http handler。
 func (g *Gateway) Handler() http.HandlerFunc {
 	upgrader := websocket.Upgrader{

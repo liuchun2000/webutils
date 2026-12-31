@@ -3,6 +3,7 @@ package sshdriver
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -67,19 +68,27 @@ func validFingerprint(v string) bool {
 	return true
 }
 
-// loadKnownHosts 读取信任库；文件不存在或损坏时返回空表，由调用方按首次连接处理。
-func loadKnownHosts() map[string]string {
+// loadKnownHosts 读取信任库；文件不存在时返回空表。损坏或版本不支持时返回
+// 错误而不是静默降级为 TOFU，否则文件损坏会让下一个连接悄悄重新信任任意
+// 主机密钥，绕过「指纹变更必须显式确认」的约束。
+func loadKnownHosts() (map[string]string, error) {
 	path, err := knownHostsPath()
 	if err != nil {
-		return map[string]string{}
+		return nil, err
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return map[string]string{}
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]string{}, nil
+		}
+		return nil, fmt.Errorf("failed to read SSH known hosts file %s: %w", path, err)
 	}
 	var store knownHostsStore
-	if err := json.Unmarshal(b, &store); err != nil || store.Version != knownHostsVersion {
-		return map[string]string{}
+	if err := json.Unmarshal(b, &store); err != nil {
+		return nil, fmt.Errorf("SSH known hosts file %s is corrupted: %w", path, err)
+	}
+	if store.Version != knownHostsVersion {
+		return nil, fmt.Errorf("SSH known hosts file %s has unsupported version %d", path, store.Version)
 	}
 	out := make(map[string]string, len(store.Keys))
 	for k, v := range store.Keys {
@@ -87,7 +96,7 @@ func loadKnownHosts() map[string]string {
 			out[k] = v
 		}
 	}
-	return out
+	return out, nil
 }
 
 // saveKnownHosts 用临时文件 + rename 原子写入，避免进程中断留下半截 JSON。
@@ -125,10 +134,14 @@ func saveKnownHosts(keys map[string]string) error {
 }
 
 // KnownHosts 返回当前信任库的副本（键为规范化 host:port）。
+// 文件损坏时返回空表，只读查询不因此报错；写路径（VerifyHostKey）会显式报错。
 func KnownHosts() map[string]string {
 	knownHostsMu.Lock()
 	defer knownHostsMu.Unlock()
-	keys := loadKnownHosts()
+	keys, err := loadKnownHosts()
+	if err != nil {
+		return map[string]string{}
+	}
 	out := make(map[string]string, len(keys))
 	for k, v := range keys {
 		out[k] = v
@@ -142,17 +155,20 @@ func VerifyHostKey(host string, port int, explicit string, key ssh.PublicKey) er
 	actual := ssh.FingerprintSHA256(key)
 	knownHostsMu.Lock()
 	defer knownHostsMu.Unlock()
-	keys := loadKnownHosts()
+	keys, err := loadKnownHosts()
+	if err != nil {
+		return err
+	}
 	k := knownHostKey(host, port)
 	known := keys[k]
 	if explicit != "" {
 		if subtle.ConstantTimeCompare([]byte(explicit), []byte(actual)) != 1 {
-			return fmt.Errorf("SSH 主机指纹不匹配；当前指纹：%s", actual)
+			return fmt.Errorf("SSH host key mismatch; current fingerprint: %s", actual)
 		}
 		if known != actual {
 			keys[k] = actual
 			if err := saveKnownHosts(keys); err != nil {
-				return fmt.Errorf("保存 SSH 主机指纹失败：%w", err)
+				return fmt.Errorf("failed to save SSH host key: %w", err)
 			}
 		}
 		return nil
@@ -160,12 +176,12 @@ func VerifyHostKey(host string, port int, explicit string, key ssh.PublicKey) er
 	if known == "" {
 		keys[k] = actual
 		if err := saveKnownHosts(keys); err != nil {
-			return fmt.Errorf("保存 SSH 主机指纹失败：%w", err)
+			return fmt.Errorf("failed to save SSH host key: %w", err)
 		}
 		return nil
 	}
 	if subtle.ConstantTimeCompare([]byte(known), []byte(actual)) == 1 {
 		return nil
 	}
-	return fmt.Errorf("SSH 主机指纹已变更；此前信任：%s；当前指纹：%s", known, actual)
+	return fmt.Errorf("SSH host key changed; previously trusted: %s; current fingerprint: %s", known, actual)
 }

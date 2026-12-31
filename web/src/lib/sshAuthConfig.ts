@@ -16,7 +16,7 @@ export function normalizeSshAuthMethod(value: unknown): SshAuthMethod {
 export function buildSshAuthConfig(fields: SshAuthFields): Record<string, string> {
   switch (fields.authMethod) {
     case 'privateKey':
-      if (fields.privateKey.trim() === '') throw new Error('请填写或选择 SSH 私钥')
+      if (fields.privateKey.trim() === '') throw new Error('SSH private key is required')
       return {
         authMethod: 'privateKey',
         privateKey: fields.privateKey,
@@ -25,7 +25,7 @@ export function buildSshAuthConfig(fields: SshAuthFields): Record<string, string
     case 'agent':
       return { authMethod: 'agent' }
     default:
-      if (fields.password === '') throw new Error('请填写 SSH 密码')
+      if (fields.password === '') throw new Error('SSH password is required')
       return { authMethod: 'password', password: fields.password }
   }
 }

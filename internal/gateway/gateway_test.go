@@ -3,9 +3,12 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/liuchun2000/webutils/internal/session"
 )
 
@@ -166,4 +169,86 @@ func TestHandleSshKnownHosts(t *testing.T) {
 	if err != nil || string(res) != `{"keys":{}}` {
 		t.Fatalf("ssh.knownHosts without ssh driver = %s, %v", res, err)
 	}
+}
+
+func TestConnectionCloseReapsOwnedSessions(t *testing.T) {
+	g := newTestGateway()
+	srv := httptest.NewServer(g.Handler())
+	defer srv.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type wsResponse struct {
+		ID     uint64 `json:"id"`
+		OK     bool   `json:"ok"`
+		Event  string `json:"event"`
+		Result struct {
+			SessionID string `json:"sessionId"`
+		} `json:"result"`
+	}
+	// session.create 会先推送 open 事件再回响应，读响应时需跳过事件推送。
+	readResponse := func(conn *websocket.Conn) wsResponse {
+		t.Helper()
+		for {
+			var r wsResponse
+			if err := conn.ReadJSON(&r); err != nil {
+				t.Fatal(err)
+			}
+			if r.Event == "" {
+				return r
+			}
+		}
+	}
+	if err := ws.WriteJSON(map[string]any{
+		"id": 1, "method": "session.create",
+		"params": map[string]any{"driver": "echo", "config": map[string]any{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := readResponse(ws)
+	if !resp.OK || resp.Result.SessionID == "" {
+		t.Fatalf("create response = %+v", resp)
+	}
+	sessionID := resp.Result.SessionID
+	if owner := g.manager.OwnerOf(sessionID); owner == "" {
+		t.Fatal("session owner missing before disconnect")
+	}
+
+	// 客户端断开 WS 后，服务端应回收该连接名下的全部会话。
+	_ = ws.Close()
+	waitFor(t, func() bool { return g.manager.OwnerOf(sessionID) == "" })
+
+	// Shutdown 关闭服务端持有的连接，同样触发会话回收。
+	ws2, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws2.Close()
+	if err := ws2.WriteJSON(map[string]any{
+		"id": 2, "method": "session.create",
+		"params": map[string]any{"driver": "echo", "config": map[string]any{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp2 := readResponse(ws2)
+	id2 := resp2.Result.SessionID
+	if id2 == "" {
+		t.Fatalf("second create response = %+v", resp2)
+	}
+	g.Shutdown()
+	waitFor(t, func() bool { return g.manager.OwnerOf(id2) == "" })
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("condition not met before timeout")
 }

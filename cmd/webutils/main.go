@@ -4,6 +4,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -11,8 +13,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"strconv"
+	"syscall"
 	"time"
 
 	assets "github.com/liuchun2000/webutils"
@@ -35,6 +39,13 @@ func main() {
 	host := flag.String("host", "127.0.0.1", "bind host (keep 127.0.0.1 for privacy)")
 	open := flag.Bool("open", false, "open browser after start")
 	flag.Parse()
+
+	if *port < 1 || *port > 65535 {
+		log.Fatalf("invalid -port %d: must be between 1 and 65535", *port)
+	}
+	if *host == "" {
+		log.Fatal("invalid -host: must not be empty")
+	}
 
 	addr := net.JoinHostPort(*host, strconv.Itoa(*port))
 
@@ -69,7 +80,26 @@ func main() {
 	if *open {
 		go openBrowser(url)
 	}
-	log.Fatal(srv.ListenAndServe())
+
+	// 收到 Ctrl-C / SIGTERM 时关闭 WS 连接并回收活跃会话；
+	// 端口占用等启动失败直接打印可操作的提示并退出。
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.ListenAndServe() }()
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("failed to serve on %s: %v (the port may be in use; choose another with -port or WEBUTILS_PORT)", addr, err)
+		}
+	case <-sigCtx.Done():
+		log.Printf("shutting down")
+		gw.Shutdown()
+		mgr.CloseAll()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}
 }
 
 // portFromEnvOr 读取 WEBUTILS_PORT，无效时用默认值。

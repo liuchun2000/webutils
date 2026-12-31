@@ -115,7 +115,7 @@ describe('store.sendHttpRequest', () => {
     expect(creates).toBe(2)
     expect(methodCalls('session.send')).toHaveLength(2)
     expect(fakeRpc.calls.find((c) => c.method === 'session.send')?.params).toMatchObject({
-      data: { method: 'get', url: 'http://example.com', headers: { 'X-A': '1', 'X-B': 'two' } },
+      data: { method: 'get', url: 'http://example.com', headers: { 'X-A': ['1'], 'X-B': ['two'] } },
     })
     expect(useApp.getState().sending).toBe(false)
     expect(useApp.getState().httpSessionId).toBe('http-2')
@@ -142,7 +142,49 @@ describe('store.sendHttpRequest', () => {
       { driver: 'http', config: { proxy } },
     ])
     expect(useApp.getState().httpSessionId).toBe('http-3')
-    expect(useApp.getState().httpSessionProxyKey).toBe(JSON.stringify(proxy))
+    expect(useApp.getState().httpSessionProxyKey).toBe(JSON.stringify({ proxy, followRedirects: false, skipTlsVerify: false }))
+  })
+
+  it('保留同名重复请求头，并传递超时与重定向/TLS 选项', async () => {
+    await useApp.getState().sendHttpRequest({
+      method: 'post',
+      url: 'https://example.test/api',
+      headers: 'Cookie: a=1\nCookie: b=2\nX-Trace: 1',
+      body: '{"x":1}',
+      timeoutMs: 5000,
+      followRedirects: true,
+      skipTlsVerify: true,
+    })
+    expect(methodCalls('session.create')[0].params).toEqual({
+      driver: 'http',
+      config: { followRedirects: true, skipTlsVerify: true },
+    })
+    expect(methodCalls('session.send')[0].params).toMatchObject({
+      data: {
+        method: 'post',
+        url: 'https://example.test/api',
+        headers: { Cookie: ['a=1', 'b=2'], 'X-Trace': ['1'] },
+        body: '{"x":1}',
+        timeoutMs: 5000,
+      },
+    })
+  })
+
+  it('请求进行中忽略重复发送，取消时关闭会话并清理状态', async () => {
+    let release: () => void = () => {}
+    fakeRpc.handlers.set('session.send', () => new Promise((resolve) => {
+      release = () => resolve({ sent: true })
+    }))
+    const first = useApp.getState().sendHttpRequest(baseReq)
+    await vi.waitFor(() => expect(methodCalls('session.send')).toHaveLength(1))
+    expect(useApp.getState().sending).toBe(true)
+    await useApp.getState().sendHttpRequest(baseReq)
+    expect(methodCalls('session.send')).toHaveLength(1)
+    await useApp.getState().cancelHttpRequest()
+    expect(methodCalls('session.close')).toHaveLength(1)
+    expect(useApp.getState().httpSessionId).toBeNull()
+    release()
+    await first
   })
 
   it('非 session not found 失败记录错误日志并复位 sending', async () => {
@@ -163,7 +205,7 @@ describe('store.createSession / closeSession / setActiveDriver', () => {
     expect(methodCalls('session.close')).toEqual([{ method: 'session.close', params: { sessionId: 'ssh-1' } }])
     expect(sid).toBe('http-1')
     expect(useApp.getState().stream).toEqual([])
-    expect(useApp.getState().logs.some((l) => l.kind === 'error' && l.text.includes('关闭旧会话失败'))).toBe(true)
+    expect(useApp.getState().logs.some((l) => l.kind === 'error' && l.text.includes('close previous session failed'))).toBe(true)
   })
 
   it('主动关闭保留 stream 时不留下断开说明，普通关闭清空会话运行时', async () => {
