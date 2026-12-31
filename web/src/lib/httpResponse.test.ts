@@ -3,10 +3,13 @@ import { describe, expect, it, vi } from 'vitest'
 import type { HttpResponseData } from './eventReducer'
 import {
   base64ToBytes,
+  bytesEqual,
   downloadResponseBody,
   formatByteSize,
+  formatResponseBody,
   hexDump,
   responseBodyBytes,
+  responseSizeBytes,
   suggestExportName,
 } from './httpResponse'
 
@@ -32,6 +35,29 @@ describe('responseBodyBytes', () => {
 
   it('rejects malformed base64 instead of silently returning an empty body', () => {
     expect(() => base64ToBytes('not base64!')).toThrow()
+  })
+})
+
+describe('responseSizeBytes', () => {
+  it('prefers the backend size and falls back to decoded byte length', () => {
+    expect(responseSizeBytes(response({ binary: true, bodyBase64: PNG_BASE64, sizeBytes: 99 }))).toBe(99)
+    expect(responseSizeBytes(response({ binary: true, bodyBase64: PNG_BASE64 }))).toBe(PNG_BYTES.length)
+    expect(responseSizeBytes(response({ body: '中' }))).toBe(3)
+  })
+})
+
+describe('bytesEqual', () => {
+  it('compares byte content and length', () => {
+    expect(bytesEqual(new Uint8Array([1, 2]), new Uint8Array([1, 2]))).toBe(true)
+    expect(bytesEqual(new Uint8Array([1, 2]), new Uint8Array([1, 3]))).toBe(false)
+    expect(bytesEqual(new Uint8Array([1]), new Uint8Array([1, 2]))).toBe(false)
+  })
+})
+
+describe('formatResponseBody', () => {
+  it('pretty prints valid JSON and keeps non-JSON text unchanged', () => {
+    expect(formatResponseBody('{"a":1}')).toBe('{\n  "a": 1\n}')
+    expect(formatResponseBody('plain text')).toBe('plain text')
   })
 })
 

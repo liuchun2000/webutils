@@ -22,7 +22,8 @@ const maxHeartbeatMs = 3_600_000
 
 // writeWait 是单次 WS 帧写出的上限。gorilla 默认不设写 deadline，
 // 对端不读导致发送缓冲写满时会一直阻塞并持住 writeMu（连带卡住 Close）。
-const writeWait = 10 * time.Second
+// 声明为变量便于单测注入更短的值。
+var writeWait = 10 * time.Second
 
 // dialTimeout 是 session.create 阶段「代理拨号 + WS 协议握手」的上限。
 // 网关 ctx 有 120s deadline，不显式收紧会让静默代理把连接挂到两分钟。

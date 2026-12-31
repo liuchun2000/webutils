@@ -10,6 +10,7 @@ import {
   type DisconnectNotice,
   type EventSlice,
   type FrameEntry,
+  type HttpHistoryEntry,
   type LinkDownNotice,
   type LogEntry,
   type MqttMessageEntry,
@@ -17,7 +18,7 @@ import {
 import { DRIVER_HANDLERS } from './drivers/registry'
 import { parseHeaderLines } from './lib/headerLines'
 
-export type { DisconnectNotice, FrameEntry, LinkDownNotice, LogEntry, MqttMessageEntry }
+export type { DisconnectNotice, FrameEntry, HttpHistoryEntry, LinkDownNotice, LogEntry, MqttMessageEntry }
 
 interface AppState extends EventSlice {
   status: 'connecting' | 'open' | 'closed'
@@ -39,6 +40,7 @@ interface AppState extends EventSlice {
   cancelHttpRequest: () => Promise<void>
   clearLogs: () => void
   clearResponse: () => void
+  selectHttpResponse: (id: number) => void
   setActiveDriver: (driver: string) => void
   createSession: (driver: string, config: unknown) => Promise<string>
   sendSession: (sessionId: string, data: unknown) => Promise<void>
@@ -95,6 +97,9 @@ export const useApp = create<AppState>((set, get) => ({
   httpSessionId: null,
   httpSessionProxyKey: null,
   lastResponse: null,
+  httpHistory: [],
+  httpPendingRequest: null,
+  httpSelectedId: null,
   sending: false,
   activeDriver: 'http',
   activeSessionId: null,
@@ -165,17 +170,24 @@ export const useApp = create<AppState>((set, get) => ({
         sid = null
       }
       if (!sid) sid = await createHttpSession()
+      const pending = { method: req.method.toUpperCase(), url: req.url }
+      // 每次 send 前登记当前请求信息，驱动回推响应事件时据此生成历史条目。
+      const sendOnce = async (sessionId: string) => {
+        set({ httpPendingRequest: pending })
+        await rpc.call('session.send', { sessionId, data })
+      }
       try {
-        await rpc.call('session.send', { sessionId: sid, data })
+        await sendOnce(sid)
       } catch (err) {
         if (!(err instanceof Error) || !/session not found/.test(err.message)) throw err
         // session not found：重建会话，重试必须带同一份会话配置。
         set(clearHttpRuntime())
         sid = await createHttpSession()
-        await rpc.call('session.send', { sessionId: sid, data })
+        await sendOnce(sid)
       }
     } catch (err) {
       set((s) => ({
+        httpPendingRequest: null,
         logs: pushLog(s.logs, {
           kind: 'error',
           text: `send failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -195,7 +207,12 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   clearLogs: () => set({ logs: [] }),
-  clearResponse: () => set({ lastResponse: null }),
+  clearResponse: () => set({ lastResponse: null, httpHistory: [], httpSelectedId: null }),
+  selectHttpResponse: (id) => {
+    const entry = get().httpHistory.find((item) => item.id === id)
+    if (!entry) return
+    set({ lastResponse: entry.response, httpSelectedId: id })
+  },
   setActiveDriver: (activeDriver) => {
     const sessionId = get().activeSessionId
     const httpSessionId = get().httpSessionId

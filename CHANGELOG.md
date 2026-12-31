@@ -19,6 +19,8 @@
 ### 新增
 
 - HTTP 响应支持二进制 / 非 UTF-8 内容：后端以 `binary: true` + `bodyBase64` 无损回传，并返回 `sizeBytes`；响应面板默认以 Hex 预览（文本可切换），支持按原始字节导出 Body 文件（文件名优先取 `Content-Disposition`，其次取 URL 末段）。
+- HTTP 响应历史与对比：同一会话内保留最近 50 次响应（时间、方法、URL，按条数与约 16M 字符总量裁剪），响应面板可选择历史响应查看，并与基准响应对比状态、耗时、大小、最终 URL、Headers 差异与 Body 行级差异；旧会话迟到的响应事件不再覆盖当前状态。
+- 补充驱动边界测试：WebSocket 对端不读时的写阻塞超时与 Close 释放、HTTP 响应体流式读取中途取消、MQTT 断线重连后 broker 不 ACK 时的 publish 超时。
 - 英文 README（`README.en.md`）、界面截图、WS RPC 客户端示例（`examples/ws-rpc.mjs`、`docs/rpc-examples.md`）以及 FAQ 与路线图。
 - 社区治理文件：`CODE_OF_CONDUCT.md`、Issue 表单（缺陷报告 / 功能建议）与 PR 模板；`SECURITY.md` 漏洞报告改为私有披露流程。
 - 安装脚本 `install.sh`（macOS / Linux）与 `install.bat`（Windows）：自动识别平台与架构、下载最新正式版或指定版本、校验 SHA-256、安装到用户目录并处理 PATH。

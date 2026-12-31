@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -343,6 +344,50 @@ func TestAutoReconnectRestoresSubscriptions(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			if b.hasSubAfter("webutils/resub", lastGen) {
 				t.Fatal("unsubscribed topic was restored after reconnect")
+			}
+		})
+	}
+}
+
+// 重连完成后，broker 不返回 PUBACK 时 QoS 1 publish 必须在调用方 ctx 到期时返回，
+// 不能因为重连后的残留状态或库内等待而卡住 RPC。
+func TestPublishAfterReconnectRespectsContextTimeout(t *testing.T) {
+	old := connectTimeout
+	connectTimeout = 3 * time.Second
+	t.Cleanup(func() { connectTimeout = old })
+
+	for _, version := range []string{"3.1.1", "5.0"} {
+		t.Run(version, func(t *testing.T) {
+			b := startFakeBroker(t, version)
+			cfg := fmt.Sprintf(`{"url":%q,"version":%q,"autoReconnect":true,"keepAlive":60}`, b.url(), version)
+			s, err := New().Open(context.Background(), "publish-timeout", []byte(cfg), func(session.Event) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+
+			firstGen := b.waitGen(t, 1)
+			subCtx, subCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer subCancel()
+			if err := s.Send(subCtx, []byte(`{"action":"subscribe","topic":"webutils/pubtimeout","subscribeQos":1}`)); err != nil {
+				t.Fatalf("subscribe: %v", err)
+			}
+			b.waitSub(t, "webutils/pubtimeout", 1, firstGen)
+
+			// 断开后等待自动重连并恢复订阅，确保 publish 发生在重连完成之后。
+			b.dropAll()
+			reconnectedGen := b.waitGen(t, firstGen+1)
+			b.waitSub(t, "webutils/pubtimeout", 1, reconnectedGen)
+
+			sendCtx, sendCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			defer sendCancel()
+			start := time.Now()
+			err = s.Send(sendCtx, []byte(`{"action":"publish","topic":"webutils/pubtimeout","payload":"no-ack","publishQos":1}`))
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("publish after reconnect error = %v, want context deadline exceeded", err)
+			}
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Fatalf("publish blocked for %v after reconnect", elapsed)
 			}
 		})
 	}

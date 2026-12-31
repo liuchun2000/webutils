@@ -399,6 +399,67 @@ func TestResponseReadErrorIsReported(t *testing.T) {
 	}
 }
 
+func TestCloseDuringBodyStreamCancelsPromptly(t *testing.T) {
+	started := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1048576")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bytes.Repeat([]byte("a"), 32*1024))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	s, events := openTestHTTPSession(t, `{}`)
+	body, _ := json.Marshal(Request{URL: srv.URL, Timeout: 30_000})
+	done := make(chan error, 1)
+	go func() { done <- s.Send(context.Background(), body) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("response body never started")
+	}
+	// 等客户端进入响应体读取阶段，再关闭会话模拟取消进行中的大响应读取。
+	time.Sleep(50 * time.Millisecond)
+	closeStart := time.Now()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(closeStart); elapsed > time.Second {
+			t.Fatalf("Send took %v to return after Close during body read", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not cancel body read")
+	}
+	select {
+	case e := <-events:
+		switch e.Type {
+		case session.EventMessage:
+			var resp Response
+			if err := json.Unmarshal(e.Data, &resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.ReadError == "" {
+				t.Fatalf("partial body read was reported as complete: %+v", resp)
+			}
+		case session.EventError:
+			// 若取消发生在响应头到达前也属于可接受结果，只要及时返回。
+		default:
+			t.Fatalf("unexpected event type %s", e.Type)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no event after cancelling body read")
+	}
+}
+
 func TestFollowRedirectsConfig(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/start" {

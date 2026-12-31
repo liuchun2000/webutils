@@ -70,6 +70,20 @@ export interface HttpResponseData {
   readError?: string
 }
 
+// 已发出的 HTTP 请求信息：响应事件到达时用于拼装历史条目。
+export interface HttpPendingRequest {
+  method: string
+  url: string
+}
+
+export interface HttpHistoryEntry {
+  id: number
+  time: string
+  method: string
+  url: string
+  response: HttpResponseData
+}
+
 // 事件处理涉及的 zustand 状态切片，与具体事件源解耦，便于单测。
 export interface EventSlice {
   logs: LogEntry[]
@@ -78,6 +92,9 @@ export interface EventSlice {
   httpSessionId: string | null
   httpSessionProxyKey: string | null
   lastResponse: HttpResponseData | null
+  httpHistory: HttpHistoryEntry[]
+  httpPendingRequest: HttpPendingRequest | null
+  httpSelectedId: number | null
   lastDisconnect: DisconnectNotice | null
   linkDown: LinkDownNotice | null
   stream: StreamEntry[]
@@ -119,6 +136,15 @@ export function createEventContext(opts: {
 
 export const MAX_LOGS = 500
 export const MAX_MESSAGES = 1000
+export const MAX_HTTP_HISTORY = 50
+// 历史响应保留的总内容上限（按文本长度 / Base64 长度估算），避免多次大响应
+// 堆在浏览器内存里；超过时丢最旧的条目，但始终保留最新一条。
+export const MAX_HTTP_HISTORY_CHARS = 16 * 1024 * 1024
+
+function historyEntryChars(entry: HttpHistoryEntry): number {
+  const response = entry.response
+  return response.bodyBase64 ? response.bodyBase64.length : (response.body?.length ?? 0)
+}
 
 export function emptyEventSlice(): EventSlice {
   return {
@@ -128,6 +154,9 @@ export function emptyEventSlice(): EventSlice {
     httpSessionId: null,
     httpSessionProxyKey: null,
     lastResponse: null,
+    httpHistory: [],
+    httpPendingRequest: null,
+    httpSelectedId: null,
     lastDisconnect: null,
     linkDown: null,
     stream: [],
@@ -140,8 +169,18 @@ export function clearSessionRuntime(): Pick<EventSlice, 'activeSessionId' | 'str
   return { activeSessionId: null, stream: [], frames: [], mqttMessages: [] }
 }
 
-export function clearHttpRuntime(): Pick<EventSlice, 'httpSessionId' | 'httpSessionProxyKey' | 'lastResponse'> {
-  return { httpSessionId: null, httpSessionProxyKey: null, lastResponse: null }
+export function clearHttpRuntime(): Pick<
+  EventSlice,
+  'httpSessionId' | 'httpSessionProxyKey' | 'lastResponse' | 'httpHistory' | 'httpPendingRequest' | 'httpSelectedId'
+> {
+  return {
+    httpSessionId: null,
+    httpSessionProxyKey: null,
+    lastResponse: null,
+    httpHistory: [],
+    httpPendingRequest: null,
+    httpSelectedId: null,
+  }
 }
 
 export interface DriverEventHandlers {
@@ -193,16 +232,41 @@ export function reduceSessionEvent(
 
 export const reduceHttpEvent: DriverEventHandlers = {
   onEvent: (s, e, ctx) => {
+    // 只接收当前 HTTP 会话的事件：取消、重建会话或断线后旧会话迟到的响应
+    // 不能覆盖现有响应/历史，也不能让已取消的请求重新填回面板。
+    if (e.sessionId !== s.httpSessionId) return s
     if (e.type === 'message') {
+      const response = e.data as HttpResponseData
+      const pending = s.httpPendingRequest
+      const entry: HttpHistoryEntry = {
+        id: ctx.nextId(),
+        time: ctx.timeString(new Date(e.time)),
+        method: pending?.method ?? '',
+        url: pending?.url || response.finalUrl || '',
+        response,
+      }
+      const history = [...s.httpHistory, entry].slice(-MAX_HTTP_HISTORY)
+      let totalChars = history.reduce((sum, item) => sum + historyEntryChars(item), 0)
+      while (history.length > 1 && totalChars > MAX_HTTP_HISTORY_CHARS) {
+        totalChars -= historyEntryChars(history[0])
+        history.shift()
+      }
       return {
         ...s,
-        lastResponse: e.data as HttpResponseData,
+        lastResponse: response,
+        httpSelectedId: entry.id,
+        httpHistory: history,
+        httpPendingRequest: null,
         logs: ctx.pushLog(s.logs, { kind: 'event', text: 'HTTP 响应', detail: JSON.stringify(e.data) }),
       }
     }
     if (e.type === 'error') {
       const msg = (e.data as { message?: string })?.message ?? 'unknown error'
-      return { ...s, logs: ctx.pushLog(s.logs, { kind: 'error', text: `http error: ${msg}` }) }
+      return {
+        ...s,
+        httpPendingRequest: null,
+        logs: ctx.pushLog(s.logs, { kind: 'error', text: `http error: ${msg}` }),
+      }
     }
     return s
   },

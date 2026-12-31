@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent } from './rpc'
-import { createEventContext, emptyEventSlice, reduceSessionEvent, type EventSlice } from './eventReducer'
+import {
+  createEventContext,
+  emptyEventSlice,
+  MAX_HTTP_HISTORY,
+  MAX_HTTP_HISTORY_CHARS,
+  reduceSessionEvent,
+  type EventSlice,
+} from './eventReducer'
 import { DRIVER_HANDLERS } from '../drivers/registry'
 
 let seq = 0
@@ -29,18 +36,73 @@ function setup(activeDriver = 'ws') {
 }
 
 describe('reduceSessionEvent', () => {
-  it('records HTTP response and error events', () => {
+  it('records HTTP responses into history and clears the pending request', () => {
     const { apply, mk } = setup('http')
     const resp = {
       status: 200, statusText: 'OK', headers: {}, body: 'hi', durationMs: 3,
       finalUrl: 'https://example.com/redirected', truncated: true,
     }
-    const s1 = apply(mk('http', 'message', 'http-1', resp))
+    const base: EventSlice = {
+      ...emptyEventSlice(),
+      activeDriver: 'http',
+      httpSessionId: 'http-1',
+      httpPendingRequest: { method: 'POST', url: 'https://example.com/submit' },
+    }
+    const s1 = apply(mk('http', 'message', 'http-1', resp), base)
     expect(s1.lastResponse).toEqual(resp)
+    expect(s1.httpHistory).toHaveLength(1)
+    expect(s1.httpHistory[0]).toMatchObject({
+      method: 'POST', url: 'https://example.com/submit', time: '12:00:00', response: resp,
+    })
+    expect(s1.httpSelectedId).toBe(s1.httpHistory[0].id)
+    expect(s1.httpPendingRequest).toBeNull()
     expect(s1.logs.at(-1)?.text).toBe('HTTP 响应')
 
-    const s2 = apply(mk('http', 'error', 'http-1', { message: 'boom' }))
+    const s2 = apply(
+      mk('http', 'error', 'http-1', { message: 'boom' }),
+      { ...s1, httpPendingRequest: { method: 'GET', url: 'https://example.com/next' } },
+    )
     expect(s2.logs.at(-1)?.text).toContain('http error: boom')
+    expect(s2.httpPendingRequest).toBeNull()
+  })
+
+  it('ignores HTTP events from a stale session', () => {
+    const { apply, mk } = setup('http')
+    const base: EventSlice = { ...emptyEventSlice(), activeDriver: 'http', httpSessionId: 'http-new' }
+    const state = apply(
+      mk('http', 'message', 'http-old', { status: 200, statusText: 'OK', headers: {}, body: 'old', durationMs: 1 }),
+      base,
+    )
+    expect(state.lastResponse).toBeNull()
+    expect(state.httpHistory).toHaveLength(0)
+  })
+
+  it('keeps only the latest HTTP history entries', () => {
+    const { apply, mk } = setup('http')
+    let state: EventSlice = { ...emptyEventSlice(), activeDriver: 'http', httpSessionId: 'http-1' }
+    for (let i = 0; i < MAX_HTTP_HISTORY + 5; i++) {
+      state = apply(
+        mk('http', 'message', 'http-1', { status: 200, statusText: 'OK', headers: {}, body: String(i), durationMs: 1 }),
+        state,
+      )
+    }
+    expect(state.httpHistory).toHaveLength(MAX_HTTP_HISTORY)
+    expect(state.httpHistory[0].response.body).toBe('5')
+    expect(state.httpHistory.at(-1)?.response.body).toBe(String(MAX_HTTP_HISTORY + 4))
+  })
+
+  it('trims HTTP history by total content size while keeping the newest entry', () => {
+    const { apply, mk } = setup('http')
+    let state: EventSlice = { ...emptyEventSlice(), activeDriver: 'http', httpSessionId: 'http-1' }
+    const big = 'x'.repeat(MAX_HTTP_HISTORY_CHARS / 2 + 1)
+    for (let i = 0; i < 3; i++) {
+      state = apply(
+        mk('http', 'message', 'http-1', { status: 200, statusText: 'OK', headers: {}, body: big, durationMs: 1 }),
+        state,
+      )
+    }
+    expect(state.httpHistory).toHaveLength(1)
+    expect(state.httpHistory[0].response.body).toBe(big)
   })
 
   it('sets active session on open and reports disconnect reason on passive close', () => {

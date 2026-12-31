@@ -576,6 +576,54 @@ func TestActiveCloseDoesNotReportPassiveClose(t *testing.T) {
 	}
 }
 
+// 对端不读导致发送缓冲写满时，Send 不能无限阻塞；写 deadline 到期后应返回错误，
+// 且释放 writeMu，让随后的 Close 也能及时返回。
+func TestWriteBlocksUntilDeadlineWhenPeerStopsReading(t *testing.T) {
+	old := writeWait
+	writeWait = 150 * time.Millisecond
+	t.Cleanup(func() { writeWait = old })
+
+	done := make(chan struct{})
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		<-done // 不读取任何帧，制造客户端发送缓冲写满
+	}))
+	defer server.Close()
+	defer close(done)
+
+	config, _ := json.Marshal(Config{URL: "ws" + strings.TrimPrefix(server.URL, "http")})
+	s, err := New().Open(context.Background(), "ws-write-block", config, func(session.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	payload, _ := json.Marshal(map[string]string{"message": strings.Repeat("x", 1<<20)})
+	start := time.Now()
+	var sendErr error
+	for i := 0; i < 64; i++ {
+		if sendErr = s.Send(context.Background(), payload); sendErr != nil {
+			break
+		}
+	}
+	if sendErr == nil {
+		t.Fatal("Send never failed while peer stopped reading")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("blocked Send took %v, write deadline not enforced", elapsed)
+	}
+	closeStart := time.Now()
+	_ = s.Close()
+	if elapsed := time.Since(closeStart); elapsed > time.Second {
+		t.Fatalf("Close took %v after failed write, writeMu may still be held", elapsed)
+	}
+}
+
 func TestOpenTightensLongCreateContextWithDialTimeout(t *testing.T) {
 	old := dialTimeout
 	dialTimeout = 150 * time.Millisecond

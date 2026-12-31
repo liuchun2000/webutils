@@ -69,6 +69,7 @@ beforeEach(async () => {
     activeDriver: 'http', activeSessionId: null, lastDisconnect: null, linkDown: null,
     stream: [], frames: [], mqttMessages: [],
     httpSessionId: null, httpSessionProxyKey: null, lastResponse: null,
+    httpHistory: [], httpPendingRequest: null, httpSelectedId: null,
   })
 })
 
@@ -119,6 +120,7 @@ describe('store.sendHttpRequest', () => {
     })
     expect(useApp.getState().sending).toBe(false)
     expect(useApp.getState().httpSessionId).toBe('http-2')
+    expect(useApp.getState().httpPendingRequest).toEqual({ method: 'GET', url: 'http://example.com' })
     expect(useApp.getState().logs.some((l) => l.kind === 'error')).toBe(false)
   })
 
@@ -191,7 +193,28 @@ describe('store.sendHttpRequest', () => {
     fakeRpc.handlers.set('session.send', () => { throw new Error('network down') })
     await useApp.getState().sendHttpRequest(baseReq)
     expect(useApp.getState().sending).toBe(false)
+    expect(useApp.getState().httpPendingRequest).toBeNull()
     expect(useApp.getState().logs.some((l) => l.kind === 'error' && l.text.includes('network down'))).toBe(true)
+  })
+
+  it('保留响应历史，支持切换历史响应与清空', () => {
+    const first = { status: 200, statusText: 'OK', headers: {}, body: 'one', durationMs: 1 }
+    const second = { status: 201, statusText: 'Created', headers: {}, body: 'two', durationMs: 2 }
+    const history = [
+      { id: 11, time: '12:00:00', method: 'GET', url: 'http://example.com/one', response: first },
+      { id: 12, time: '12:00:01', method: 'POST', url: 'http://example.com/two', response: second },
+    ]
+    useApp.setState({ lastResponse: second, httpHistory: history, httpSelectedId: 12 })
+
+    useApp.getState().selectHttpResponse(11)
+    expect(useApp.getState().lastResponse).toEqual(first)
+    expect(useApp.getState().httpSelectedId).toBe(11)
+
+    useApp.getState().selectHttpResponse(999)
+    expect(useApp.getState().httpSelectedId).toBe(11)
+
+    useApp.getState().clearResponse()
+    expect(useApp.getState()).toMatchObject({ lastResponse: null, httpHistory: [], httpSelectedId: null })
   })
 })
 
@@ -236,9 +259,11 @@ describe('store.createSession / closeSession / setActiveDriver', () => {
   })
 
   it('事件订阅把驱动推送写入状态并在 init 卸载时解绑', () => {
+    useApp.setState({ httpSessionId: 'http-1' })
     const stop = useApp.getState().init()
     fakeRpc.emitEvent(event({ type: 'message', data: { status: 200, statusText: 'OK', headers: {}, body: 'hi', durationMs: 5 } }))
     expect(useApp.getState().lastResponse).toMatchObject({ status: 200, body: 'hi' })
+    expect(useApp.getState().httpHistory).toHaveLength(1)
     stop()
     fakeRpc.emitEvent(event({ type: 'message', data: { status: 404, statusText: 'NF', headers: {}, body: '', durationMs: 1 } }))
     expect(useApp.getState().lastResponse).toMatchObject({ status: 200 })

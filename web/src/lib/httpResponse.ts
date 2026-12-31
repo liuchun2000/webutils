@@ -21,6 +21,30 @@ export function responseBodyBytes(resp: Pick<HttpResponseData, 'body' | 'bodyBas
   return new TextEncoder().encode(resp.body ?? '')
 }
 
+export function responseSizeBytes(
+  resp: Pick<HttpResponseData, 'body' | 'bodyBase64' | 'binary' | 'sizeBytes'>,
+): number {
+  if (typeof resp.sizeBytes === 'number') return resp.sizeBytes
+  return responseBodyBytes(resp).length
+}
+
+export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+// formatResponseBody 对 JSON 文本做缩进展示，非 JSON 原样返回。
+export function formatResponseBody(body: string): string {
+  try {
+    return JSON.stringify(JSON.parse(body), null, 2)
+  } catch {
+    return body
+  }
+}
+
 export function formatByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   if (bytes < 1024) return `${bytes} B`

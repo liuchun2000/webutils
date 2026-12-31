@@ -78,6 +78,65 @@ describe('ResponsePanel', () => {
     expect(container.textContent).not.toContain('00000000  7b')
   })
 
+  it('shows response history and switches selection', () => {
+    const first = makeResponse({ body: 'one', finalUrl: 'https://example.com/one' })
+    const second = makeResponse({ body: 'two', finalUrl: 'https://example.com/two' })
+    const history = [
+      { id: 1, time: '12:00:00', method: 'GET', url: 'https://example.com/one', response: first },
+      { id: 2, time: '12:00:01', method: 'POST', url: 'https://example.com/two', response: second },
+    ]
+    const onSelect = vi.fn()
+    act(() => {
+      root.render(
+        <ResponsePanel
+          resp={second}
+          history={history}
+          selectedId={2}
+          onSelect={onSelect}
+          onClear={() => {}}
+        />,
+      )
+    })
+    const select = container.querySelector('select') as HTMLSelectElement
+    expect([...select.querySelectorAll('option')].map((option) => option.textContent))
+      .toEqual(['2. 12:00:01 POST /two', '1. 12:00:00 GET /one'])
+    act(() => {
+      select.value = '1'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(onSelect).toHaveBeenCalledWith(1)
+  })
+
+  it('compares the selected response with the previous history entry', () => {
+    const baseResp = makeResponse({
+      status: 200, statusText: 'OK', durationMs: 10, body: '{"a":1}', sizeBytes: 7,
+      finalUrl: 'https://example.com/one',
+      headers: { 'Content-Type': ['application/json'] },
+    })
+    const currentResp = makeResponse({
+      status: 201, statusText: 'Created', durationMs: 20, body: '{"a":2}', sizeBytes: 7,
+      finalUrl: 'https://example.com/two',
+      headers: { 'Content-Type': ['application/json'], 'X-New': ['1'] },
+    })
+    const history = [
+      { id: 1, time: '12:00:00', method: 'GET', url: 'https://example.com/one', response: baseResp },
+      { id: 2, time: '12:00:01', method: 'POST', url: 'https://example.com/two', response: currentResp },
+    ]
+    act(() => {
+      root.render(
+        <ResponsePanel resp={currentResp} history={history} selectedId={2} onClear={() => {}} />,
+      )
+    })
+    act(() => findButton('对比').click())
+    expect(container.textContent).toContain('基准')
+    expect(container.textContent).toContain('200 OK')
+    expect(container.textContent).toContain('201 Created')
+    expect(container.textContent).toContain('X-New')
+    expect(container.textContent).toContain('"a": 1')
+    expect(container.textContent).toContain('"a": 2')
+    expect(container.textContent).toContain('退出对比')
+  })
+
   it('exports the response body with the suggested filename', async () => {
     const origCreate = URL.createObjectURL
     const origRevoke = URL.revokeObjectURL
