@@ -60,6 +60,10 @@ export interface HttpResponseData {
   statusText: string
   headers: Record<string, string[]>
   body: string
+  // 二进制响应由后端以 Base64 传输，body 为空；bodyBase64 解码后即原始字节。
+  bodyBase64?: string
+  binary?: boolean
+  sizeBytes?: number
   durationMs: number
   finalUrl?: string
   truncated?: boolean

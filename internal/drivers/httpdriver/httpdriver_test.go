@@ -3,6 +3,7 @@ package httpdriver
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -278,6 +279,93 @@ func TestDuplicateRequestAndResponseHeaders(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("server did not receive request")
+	}
+}
+
+func TestIsBinaryBody(t *testing.T) {
+	tests := []struct {
+		name        string
+		contentType string
+		body        []byte
+		want        bool
+	}{
+		{name: "utf8 text", contentType: "text/plain; charset=utf-8", body: []byte("中文"), want: false},
+		{name: "json", contentType: "application/json", body: []byte(`{"a":1}`), want: false},
+		{name: "svg", contentType: "image/svg+xml", body: []byte("<svg/>"), want: false},
+		{name: "unknown type utf8", contentType: "application/vnd.custom", body: []byte("hello"), want: false},
+		{name: "gbk text is invalid utf8", contentType: "text/plain; charset=gbk", body: []byte{0xc4, 0xe3, 0xba, 0xc3}, want: true},
+		{name: "nul byte", contentType: "text/plain", body: []byte("abc\x00def"), want: true},
+		{name: "png ascii bytes", contentType: "image/png", body: []byte("PNG"), want: true},
+		{name: "octet-stream ascii bytes", contentType: "application/octet-stream", body: []byte("abc"), want: true},
+		{name: "empty body", contentType: "image/png", body: nil, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isBinaryBody(tt.contentType, tt.body); got != tt.want {
+				t.Fatalf("isBinaryBody(%q, %q) = %v, want %v", tt.contentType, tt.body, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBinaryResponseIsBase64Encoded(t *testing.T) {
+	payload := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	s, events := openTestHTTPSession(t, `{}`)
+	body, _ := json.Marshal(Request{URL: srv.URL})
+	if err := s.Send(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-events:
+		if e.Type != session.EventMessage {
+			t.Fatalf("event type = %s, want message; data=%s", e.Type, e.Data)
+		}
+		var resp Response
+		if err := json.Unmarshal(e.Data, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if !resp.Binary || resp.Body != "" || resp.SizeBytes != len(payload) {
+			t.Fatalf("binary response = %+v, want binary with empty body and size %d", resp, len(payload))
+		}
+		decoded, err := base64.StdEncoding.DecodeString(resp.BodyBase64)
+		if err != nil || !bytes.Equal(decoded, payload) {
+			t.Fatalf("bodyBase64 decoded = %x (err=%v), want %x", decoded, err, payload)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no response event")
+	}
+}
+
+func TestTextResponseKeepsUTF8Body(t *testing.T) {
+	want := `{"msg":"你好，世界"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write([]byte(want))
+	}))
+	defer srv.Close()
+
+	s, events := openTestHTTPSession(t, `{}`)
+	body, _ := json.Marshal(Request{URL: srv.URL})
+	if err := s.Send(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-events:
+		var resp Response
+		if err := json.Unmarshal(e.Data, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Binary || resp.BodyBase64 != "" || resp.Body != want || resp.SizeBytes != len(want) {
+			t.Fatalf("text response = %+v, want plain body %q", resp, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no response event")
 	}
 }
 

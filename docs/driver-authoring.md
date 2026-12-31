@@ -52,7 +52,7 @@ type Driver interface {
 
 | 驱动 | config 要点 | send 要点 | event.data 要点 |
 | --- | --- | --- | --- |
-| `http` | `proxy`、`followRedirects`（默认 `false`）、`skipTlsVerify`（默认 `false`） | `method`、`url`、`headers`（值为字符串或字符串数组以支持重复头；`Host` 用于覆盖请求主机）、`body`、`timeoutMs` | `Response`：`status`、`statusText`、`headers`（`名称 -> []string`）、`body`、`durationMs`、`finalUrl`、`truncated`、`readError`（响应体读取失败时） |
+| `http` | `proxy`、`followRedirects`（默认 `false`）、`skipTlsVerify`（默认 `false`） | `method`、`url`、`headers`（值为字符串或字符串数组以支持重复头；`Host` 用于覆盖请求主机）、`body`、`timeoutMs` | `Response`：`status`、`statusText`、`headers`（`名称 -> []string`）、`body`（文本响应）、`binary`、`bodyBase64`（二进制/非 UTF-8 响应，`body` 为空）、`sizeBytes`、`durationMs`、`finalUrl`、`truncated`、`readError`（响应体读取失败时） |
 | `tcp` | `proxy` | `host`、`port`、`timeoutMs` | `connected`、`message` |
 | `udp` | 不使用 | `host`、`port`、`payload`、`timeoutMs` | `status`（`response`/`closed`/`inconclusive`/`error`）、`message`、`payload` |
 | `ws` | `url`、`mode`、`headers`、`heartbeatMs`、`heartbeatMessage`、`heartbeatResponse`、`showHeartbeat`、`skipTlsVerify`、`proxy` | `message`（文本帧），或 `binary:true` + `base64`（二进制帧） | `message`、`binary`、`heartbeat`、`base64`（二进制时）、`frame` 事件记录收发帧 |

@@ -8,14 +8,17 @@
 package httpdriver
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/liuchun2000/webutils/internal/driverutil"
 	"github.com/liuchun2000/webutils/internal/netproxy"
@@ -83,15 +86,50 @@ type Request struct {
 
 // Response 是回推给前端的响应事件数据。
 // Headers 保留每个响应头的全部取值，避免 Set-Cookie 等不可逗号合并的头被误拼。
+// 文本响应用 Body 传输；二进制或非 UTF-8 响应用 Binary + BodyBase64 无损传输，
+// 此时 Body 为空，避免字符串编码把非法字节替换成 U+FFFD。
 type Response struct {
 	Status     int                 `json:"status"`
 	StatusText string              `json:"statusText"`
 	Headers    map[string][]string `json:"headers"`
 	Body       string              `json:"body"`
+	BodyBase64 string              `json:"bodyBase64,omitempty"`
+	Binary     bool                `json:"binary,omitempty"`
+	SizeBytes  int                 `json:"sizeBytes"`
 	DurationMs int64               `json:"durationMs"`
 	FinalURL   string              `json:"finalUrl"`
 	Truncated  bool                `json:"truncated"`
 	ReadError  string              `json:"readError,omitempty"`
+}
+
+// isBinaryBody 判断响应体是否应按二进制处理。
+// 非 UTF-8 或含 NUL 字节的内容无法无损按文本展示（如 GBK 页面、图片、压缩数据），
+// 一律视为二进制；字节本身是合法 UTF-8 但 Content-Type 明确为二进制媒体类型时
+// 也按二进制处理，避免把恰好可解码的二进制内容展示成无意义文本。
+func isBinaryBody(contentType string, body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
+		return true
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
+	if ct == "" {
+		return false
+	}
+	if strings.HasPrefix(ct, "text/") || strings.HasSuffix(ct, "+json") || strings.HasSuffix(ct, "+xml") {
+		return false
+	}
+	switch ct {
+	case "application/json", "application/xml", "application/javascript", "application/x-javascript",
+		"application/ecmascript", "application/x-www-form-urlencoded", "image/svg+xml":
+		return false
+	}
+	return strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "audio/") ||
+		strings.HasPrefix(ct, "video/") || strings.HasPrefix(ct, "font/") ||
+		ct == "application/octet-stream" || ct == "application/pdf" || ct == "application/zip" ||
+		ct == "application/gzip" || ct == "application/x-gzip" || ct == "application/x-tar" ||
+		ct == "application/wasm" || ct == "application/protobuf"
 }
 
 func (d *Driver) Open(_ context.Context, id string, raw json.RawMessage, emit session.EventHandler) (session.Session, error) {
@@ -219,19 +257,27 @@ func (s *Session) Send(_ context.Context, data json.RawMessage) error {
 		headers[k] = append([]string(nil), values...)
 	}
 
+	payload := Response{
+		Status:     resp.StatusCode,
+		StatusText: resp.Status,
+		Headers:    headers,
+		SizeBytes:  len(body),
+		DurationMs: duration,
+		FinalURL:   resp.Request.URL.String(),
+		Truncated:  truncated,
+		ReadError:  readError,
+	}
+	if isBinaryBody(resp.Header.Get("Content-Type"), body) {
+		payload.Binary = true
+		payload.BodyBase64 = base64.StdEncoding.EncodeToString(body)
+	} else {
+		payload.Body = string(body)
+	}
+
 	s.emit(session.Event{
 		SessionID: s.id, Driver: "http", Type: session.EventMessage,
 		Direction: "in", Time: time.Now(),
-		Data: driverutil.EventJSON(Response{
-			Status:     resp.StatusCode,
-			StatusText: resp.Status,
-			Headers:    headers,
-			Body:       string(body),
-			DurationMs: duration,
-			FinalURL:   resp.Request.URL.String(),
-			Truncated:  truncated,
-			ReadError:  readError,
-		}),
+		Data: driverutil.EventJSON(payload),
 	})
 	return nil
 }

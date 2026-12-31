@@ -76,7 +76,7 @@
 - 服务端每 54s 发送一次 WebSocket Ping，60s 未收到 Pong 则判定连接失效。
 - 前端在 WS 断开后每 1.5s 重连一次；断线时清空运行时会话与流数据，不恢复旧会话（浏览器本地保存的设置与凭据按约定保留）。
 - 驱动侧的超时各不相同：HTTP 默认 30s、TCP 默认 5s，HTTP / TCP / UDP 的 `timeoutMs` 与 WS 的 `heartbeatMs` 上限均为 1 小时；UDP 的 `timeoutMs` 同时约束 DNS 解析/拨号与响应等待。
-- HTTP 的响应事件 `data.headers` 为 `名称 -> []string`；请求 `data.headers` 的值可为字符串或字符串数组，用于保留重复头。HTTP 会话关闭（`session.close` 或 WS 断开）会取消该会话进行中的请求。
+- HTTP 的响应事件 `data.headers` 为 `名称 -> []string`；请求 `data.headers` 的值可为字符串或字符串数组，用于保留重复头。二进制或非 UTF-8 响应体返回 `binary: true` 与 `bodyBase64`（原始字节的 Base64，`body` 为空），`sizeBytes` 为实际收到的响应体字节数。HTTP 会话关闭（`session.close` 或 WS 断开）会取消该会话进行中的请求。
 - 错误文案统一为英文（校验失败、连接失败、事件 `error` 载荷等）；界面标签与协议名仍为中文展示。
 
 `cmd/e2etest` 提供了一条基于同一协议栈的最小冒烟测试（ping → info → 创建 HTTP 会话 → 请求 `/api/info` → 等待事件），默认连接 `ws://127.0.0.1:8421/ws`，可用 `-url` 指定其他地址，HTTP 闭环目标从 WS 地址推导。
