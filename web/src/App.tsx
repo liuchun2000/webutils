@@ -3,6 +3,7 @@ import { useApp } from './store'
 import StatusBar from './components/StatusBar'
 import EventLog from './components/EventLog'
 import ResponsePanel from './components/ResponsePanel'
+import StreamingResponsePanel from './components/StreamingResponsePanel'
 import { DRIVER_SPECS } from './drivers/registry'
 import { clearSavedCredentials } from './lib/credentialStorage'
 
@@ -10,6 +11,7 @@ export default function App() {
   const [credentialNotice, setCredentialNotice] = useState('')
   const init = useApp((s) => s.init)
   const response = useApp((s) => s.lastResponse)
+  const httpStreaming = useApp((s) => s.httpStreaming)
   const httpHistory = useApp((s) => s.httpHistory)
   const httpSelectedId = useApp((s) => s.httpSelectedId)
   const selectHttpResponse = useApp((s) => s.selectHttpResponse)
@@ -54,7 +56,9 @@ export default function App() {
             <EventLog />
           </section>
           <section className="flex min-h-0 flex-col lg:w-2/5">
-            {response ? (
+            {httpStreaming ? (
+              <StreamingResponsePanel streaming={httpStreaming} />
+            ) : response ? (
               <ResponsePanel
                 resp={response}
                 history={httpHistory}

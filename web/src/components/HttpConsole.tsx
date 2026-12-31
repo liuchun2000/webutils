@@ -4,7 +4,20 @@ import { parseRequestCommand } from '../lib/requestParser'
 import { useSavedValue } from '../lib/savedSettings'
 import { toProxyPayload } from '../lib/proxy'
 import { buildMultipartFields, fileToBase64, type MultipartFieldPayload, type MultipartFieldRow } from '../lib/httpMultipart'
+import {
+  deleteRequest,
+  formatMissingVariables,
+  loadHttpCollections,
+  newCollectionId,
+  prepareHttpRequestDraft,
+  saveHttpCollections,
+  saveRequest,
+  type HttpCollectionState,
+  type HttpRequestDraft,
+  type SavedHttpRequest,
+} from '../lib/httpCollections'
 import { ProxyFields, useProxyState } from './ProxyFields'
+import HttpCollectionsPanel from './HttpCollectionsPanel'
 
 const emptyRow = (): MultipartFieldRow => ({
   name: '', value: '', isFile: false, fileName: '', contentType: '', base64: '',
@@ -25,7 +38,11 @@ export default function HttpConsole() {
   const [timeoutMs, setTimeoutMs] = useSavedValue('http.timeoutMs', '30000')
   const [followRedirects, setFollowRedirects] = useSavedValue('http.followRedirects', false)
   const [skipTlsVerify, setSkipTlsVerify] = useSavedValue('http.skipTlsVerify', false)
+  const [stream, setStream] = useSavedValue('http.stream', false)
   const [proxyState, proxySetters] = useProxyState('http')
+  const [collections, setCollections] = useState<HttpCollectionState>(() => loadHttpCollections())
+  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null)
+  const [requestName, setRequestName] = useState('')
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
     const parsed = parseRequestCommand(event.clipboardData.getData('text'))
@@ -44,11 +61,91 @@ export default function HttpConsole() {
     setMultipartRows((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)))
   }
 
+  const currentDraft = (): HttpRequestDraft => ({
+    method, url, headers, body, bodyMode, multipart: multipartRows,
+    timeoutMs, followRedirects, skipTlsVerify, stream,
+  })
+
+  const applyDraft = (draft: HttpRequestDraft) => {
+    setMethod(draft.method)
+    setUrl(draft.url)
+    setHeaders(draft.headers)
+    setBody(draft.body)
+    setBodyMode(draft.bodyMode)
+    setMultipartRows(draft.multipart.length > 0 ? draft.multipart.map((row) => ({ ...row })) : [emptyRow()])
+    setTimeoutMs(draft.timeoutMs)
+    setFollowRedirects(draft.followRedirects)
+    setSkipTlsVerify(draft.skipTlsVerify)
+    setStream(draft.stream)
+    setFormError('')
+  }
+
+  // updateCollections 先更新内存状态再写入 localStorage；存储不可用或超出配额时
+  // 保留当前更改并提示用户，避免内容静默丢失。
+  const updateCollections = (next: HttpCollectionState): boolean => {
+    setCollections(next)
+    if (saveHttpCollections(next)) return true
+    setFormError('failed to save HTTP collections: browser storage unavailable or quota exceeded')
+    return false
+  }
+
+  const selectRequest = (id: string | null) => {
+    if (!id) {
+      setSelectedRequestId(null)
+      setRequestName('')
+      setFormError('')
+      return
+    }
+    const saved = collections.requests.find((item) => item.id === id)
+    if (!saved) return
+    setSelectedRequestId(saved.id)
+    setRequestName(saved.name)
+    applyDraft(saved)
+  }
+
+  const saveCurrentRequest = () => {
+    const name = requestName.trim()
+    if (!name) {
+      setFormError('request name is required')
+      return
+    }
+    const existing = selectedRequestId
+      ? collections.requests.find((item) => item.id === selectedRequestId)
+      : undefined
+    const saved: SavedHttpRequest = {
+      id: existing?.id ?? newCollectionId('req'),
+      name,
+      ...currentDraft(),
+    }
+    setFormError('')
+    if (!updateCollections(saveRequest(collections, saved))) return
+    setSelectedRequestId(saved.id)
+    setRequestName(saved.name)
+  }
+
+  const deleteSelectedRequest = () => {
+    if (!selectedRequestId) return
+    setFormError('')
+    updateCollections(deleteRequest(collections, selectedRequestId))
+    setSelectedRequestId(null)
+    setRequestName('')
+  }
+
   const send = () => {
-    if (sending || !url.trim()) return
+    if (sending) return
+    // 只有选中环境时才做变量替换：未启用环境时保留 {{...}} 字面量，
+    // 避免普通调试请求里的模板文本被误当作未定义变量拦截。
+    const activeEnv = collections.environments.find((env) => env.id === collections.activeEnvironmentId)
+    const resolved = prepareHttpRequestDraft(currentDraft(), activeEnv)
+    if (resolved.missing.length > 0) {
+      setFormError(`undefined variable: ${formatMissingVariables(resolved.missing)}`)
+      return
+    }
+    const draft = resolved.draft
+    if (!draft.url.trim()) return
     let multipart: MultipartFieldPayload[] | undefined
-    if (bodyMode === 'multipart') {
-      const built = buildMultipartFields(multipartRows)
+    if (draft.bodyMode === 'multipart') {
+      const built = buildMultipartFields(draft.multipart)
       if (!built.ok) {
         setFormError(built.error)
         return
@@ -57,17 +154,29 @@ export default function HttpConsole() {
     }
     setFormError('')
     void sendHttpRequest({
-      method, url, headers, body,
+      method: draft.method, url: draft.url, headers: draft.headers, body: draft.body,
       multipart,
-      timeoutMs: Number(timeoutMs) || undefined,
-      followRedirects,
-      skipTlsVerify,
+      timeoutMs: Number(draft.timeoutMs) || undefined,
+      followRedirects: draft.followRedirects,
+      skipTlsVerify: draft.skipTlsVerify,
+      stream: draft.stream || undefined,
       proxy: toProxyPayload(proxyState),
     })
   }
 
   return (
     <div className="flex min-h-0 flex-[2] flex-col gap-3" onPaste={handlePaste}>
+      <HttpCollectionsPanel
+        collections={collections}
+        selectedRequestId={selectedRequestId}
+        requestName={requestName}
+        onRequestNameChange={setRequestName}
+        onCollectionsChange={updateCollections}
+        onSelectRequest={selectRequest}
+        onSaveRequest={saveCurrentRequest}
+        onDeleteRequest={deleteSelectedRequest}
+        onNewRequest={() => selectRequest(null)}
+      />
       <div className="flex gap-2">
         <select
           value={method}
@@ -121,6 +230,10 @@ export default function HttpConsole() {
         <label className="flex items-center gap-1.5">
           <input type="checkbox" checked={skipTlsVerify} onChange={(e) => setSkipTlsVerify(e.target.checked)} />
           跳过 TLS 校验
+        </label>
+        <label className="flex items-center gap-1.5" title="响应到达时先展示状态与响应头，再随下载逐步显示内容">
+          <input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} />
+          流式查看
         </label>
       </div>
 

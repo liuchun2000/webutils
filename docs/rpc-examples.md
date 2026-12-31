@@ -32,10 +32,10 @@ node examples/ws-rpc.mjs ws://127.0.0.1:8421/ws
 {"id":5,"method":"session.close","params":{"sessionId":"http-1"}}
 ```
 
-`session.send` 是异步提交：立即返回 `{"id":4,"ok":true,"result":{"sent":true}}`，响应内容通过事件推送：
+`session.send` 的 RPC 响应在驱动完成该次提交后返回，响应内容与流式分块通过事件推送，调用方应在发送请求的同时监听 `session.event`：
 
 ```json
 {"event":"session.event","data":{"sessionId":"http-1","driver":"http","type":"message","direction":"in","data":{"status":200,"body":"...","finalUrl":"http://127.0.0.1:8421/api/info","truncated":false},"time":"2026-12-25T12:00:00Z"}}
 ```
 
-各驱动的 `config`、`data` 与事件载荷字段可通过 `drivers.describe` 自发现，也可查阅 [驱动开发指南](driver-authoring.md)。注意 `session.send` 与 `session.close` 只能由创建该会话的同一条 WS 连接调用，否则返回 `session access denied`。
+各驱动的 `config`、`data` 与事件载荷字段可通过 `drivers.describe` 自发现，也可查阅 [驱动开发指南](driver-authoring.md)。`session.send` 的 `data` 带 `"stream":true` 时，HTTP 驱动会先推送 `{"stream":"start",...}` 与多条 `{"stream":"chunk","base64":"...","bytes":n}`，最后推送一条不带 `stream` 的完整响应事件。注意 `session.send` 与 `session.close` 只能由创建该会话的同一条 WS 连接调用，否则返回 `session access denied`。

@@ -68,7 +68,7 @@ beforeEach(async () => {
     status: 'connecting', drivers: [], version: '', logs: [], sending: false,
     activeDriver: 'http', activeSessionId: null, lastDisconnect: null, linkDown: null,
     stream: [], frames: [], mqttMessages: [],
-    httpSessionId: null, httpSessionProxyKey: null, lastResponse: null,
+    httpSessionId: null, httpSessionProxyKey: null, lastResponse: null, httpStreaming: null,
     httpHistory: [], httpPendingRequest: null, httpSelectedId: null,
   })
 })
@@ -122,6 +122,13 @@ describe('store.sendHttpRequest', () => {
     expect(useApp.getState().httpSessionId).toBe('http-2')
     expect(useApp.getState().httpPendingRequest).toEqual({ method: 'GET', url: 'http://example.com' })
     expect(useApp.getState().logs.some((l) => l.kind === 'error')).toBe(false)
+  })
+
+  it('请求开启流式查看时在 data 中携带 stream 标记', async () => {
+    await useApp.getState().sendHttpRequest({ ...baseReq, stream: true })
+    expect(fakeRpc.calls.find((c) => c.method === 'session.send')?.params).toMatchObject({
+      data: { method: 'get', url: 'http://example.com', stream: true },
+    })
   })
 
   it('代理变更时先关闭旧会话再以新代理重建，重试携带同一代理', async () => {

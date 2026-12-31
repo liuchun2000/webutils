@@ -18,6 +18,10 @@
 
 ### 新增
 
+- HTTP 请求集合与环境变量：面板顶部可保存/加载常用请求（方法、URL、Headers、Body、Multipart 字段与超时/重定向/TLS/流式选项），支持多套环境变量；选中环境后在 URL、Headers、Body 与 Multipart 文本字段中替换 `{{变量名}}`，未定义变量阻止发送并提示，未选环境时按字面量发送；数据明文保存在浏览器 `localStorage`（`webutils.http.collections`）。
+- HTTP 流式响应查看：请求支持 `stream: true`，响应头到达即推送 `stream=start` 展示状态与 Headers，响应体按约 16KB 以 Base64 分块推送 `stream=chunk`，面板实时显示预览（上限 128 KB），结束后仍以完整 `Response` 事件写入历史与对比。
+- 绑定非回环地址（如 `-host 0.0.0.0`）时启动日志打印无鉴权警告；启动 URL 对通配绑定显示 `localhost`，对具体地址显示该地址。
+- 升级前端开发依赖 `@types/react` 与 `typescript-eslint`，并修复传递依赖 `minimatch` 的已知漏洞。
 - UDP 二进制载荷：探测报文可传 `binary: true` + `base64` 原始字节，非 UTF-8 / 含 NUL 的响应以 Base64 无损回传；面板新增「二进制」开关。
 - HTTP `multipart/form-data` 请求体：支持文本字段与文件字段（文件以 Base64 上传，可指定 Content-Type），驱动生成 boundary 并覆盖 `Content-Type`；面板 Body 新增 Raw / Multipart 切换与字段编辑。
 - MQTT 5.0 消息属性：发布支持 Content Type、Response Topic、Correlation Data、消息过期、Payload Format 与用户属性，订阅支持用户属性；收到的属性随消息事件回传并在面板展示，低版本携带属性返回明确错误。

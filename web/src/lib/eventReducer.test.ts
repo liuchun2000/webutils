@@ -5,10 +5,12 @@ import {
   emptyEventSlice,
   MAX_HTTP_HISTORY,
   MAX_HTTP_HISTORY_CHARS,
+  MAX_HTTP_STREAM_PREVIEW_CHARS,
   reduceSessionEvent,
   type EventSlice,
 } from './eventReducer'
 import { DRIVER_HANDLERS } from '../drivers/registry'
+import { bytesToBase64 } from './base64'
 
 let seq = 0
 function setup(activeDriver = 'ws') {
@@ -64,6 +66,91 @@ describe('reduceSessionEvent', () => {
     )
     expect(s2.logs.at(-1)?.text).toContain('http error: boom')
     expect(s2.httpPendingRequest).toBeNull()
+  })
+
+  it('accumulates streaming response events and clears preview on final response', () => {
+    const { apply, mk } = setup('http')
+    const base: EventSlice = {
+      ...emptyEventSlice(),
+      activeDriver: 'http',
+      httpSessionId: 'http-1',
+      httpPendingRequest: { method: 'GET', url: 'https://example.com/stream' },
+    }
+    const encode = (text: string) => bytesToBase64(new TextEncoder().encode(text))
+
+    const started = apply(mk('http', 'message', 'http-1', {
+      stream: 'start', status: 200, statusText: '200 OK',
+      headers: { 'Content-Type': ['text/plain'] }, finalUrl: 'https://example.com/stream',
+    }), base)
+    expect(started.httpStreaming).toEqual({
+      status: 200, statusText: '200 OK', headers: { 'Content-Type': ['text/plain'] },
+      finalUrl: 'https://example.com/stream', text: '', bytes: 0, previewTruncated: false,
+    })
+    expect(started.httpHistory).toHaveLength(0)
+
+    const firstChunk = apply(mk('http', 'message', 'http-1', {
+      stream: 'chunk', base64: encode('hello '), bytes: 6,
+    }), started)
+    const secondChunk = apply(mk('http', 'message', 'http-1', {
+      stream: 'chunk', base64: encode('wörld'), bytes: 6,
+    }), firstChunk)
+    expect(secondChunk.httpStreaming).toMatchObject({ text: 'hello wörld', bytes: 12, previewTruncated: false })
+    expect(secondChunk.httpHistory).toHaveLength(0)
+
+    const finalResp = {
+      status: 200, statusText: '200 OK', headers: { 'Content-Type': ['text/plain'] },
+      body: 'hello wörld', sizeBytes: 12, durationMs: 5, finalUrl: 'https://example.com/stream',
+    }
+    const finished = apply(mk('http', 'message', 'http-1', finalResp), secondChunk)
+    expect(finished.httpStreaming).toBeNull()
+    expect(finished.lastResponse).toEqual(finalResp)
+    expect(finished.httpHistory).toHaveLength(1)
+    expect(finished.httpHistory[0].url).toBe('https://example.com/stream')
+    expect(finished.httpPendingRequest).toBeNull()
+  })
+
+  it('decodes UTF-8 split across streaming chunks and caps the preview size', () => {
+    const { apply, mk } = setup('http')
+    const base: EventSlice = {
+      ...emptyEventSlice(), activeDriver: 'http', httpSessionId: 'http-1',
+      httpStreaming: {
+        status: 200, statusText: 'OK', headers: {}, finalUrl: '', text: '', bytes: 0, previewTruncated: false,
+      },
+    }
+    const bytes = new TextEncoder().encode('hello 你好 world')
+    const split = 8 // 切在「你」的三个字节中间，验证流式解码器保留半个字符
+    const decode = (chunk: Uint8Array) => bytesToBase64(chunk)
+    const part1 = apply(mk('http', 'message', 'http-1', {
+      stream: 'chunk', base64: decode(bytes.slice(0, split)), bytes: split,
+    }), base)
+    const part2 = apply(mk('http', 'message', 'http-1', {
+      stream: 'chunk', base64: decode(bytes.slice(split)), bytes: bytes.length - split,
+    }), part1)
+    expect(part2.httpStreaming?.text).toBe('hello 你好 world')
+    expect(part2.httpStreaming?.bytes).toBe(bytes.length)
+
+    const big = 'a'.repeat(MAX_HTTP_STREAM_PREVIEW_CHARS + 16)
+    const capped = apply(mk('http', 'message', 'http-1', {
+      stream: 'chunk', base64: bytesToBase64(new TextEncoder().encode(big)), bytes: big.length,
+    }), base)
+    expect(capped.httpStreaming?.text).toHaveLength(MAX_HTTP_STREAM_PREVIEW_CHARS)
+    expect(capped.httpStreaming?.previewTruncated).toBe(true)
+    expect(capped.httpStreaming?.bytes).toBe(big.length)
+  })
+
+  it('clears streaming preview on error and ignores invalid chunk base64', () => {
+    const { apply, mk } = setup('http')
+    const base: EventSlice = {
+      ...emptyEventSlice(), activeDriver: 'http', httpSessionId: 'http-1',
+      httpStreaming: {
+        status: 200, statusText: 'OK', headers: {}, finalUrl: '', text: 'x', bytes: 1, previewTruncated: false,
+      },
+    }
+    const invalid = apply(mk('http', 'message', 'http-1', { stream: 'chunk', base64: '!!!', bytes: 1 }), base)
+    expect(invalid.httpStreaming).toBe(base.httpStreaming)
+
+    const failed = apply(mk('http', 'error', 'http-1', { message: 'boom' }), base)
+    expect(failed.httpStreaming).toBeNull()
   })
 
   it('ignores HTTP events from a stale session', () => {

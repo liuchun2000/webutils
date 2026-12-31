@@ -34,6 +34,7 @@ type Driver struct{}
 const (
 	defaultTimeout   = 30 * time.Second
 	maxResponseBytes = 4 << 20
+	streamChunkSize  = 16 << 10
 )
 
 func New() *Driver { return &Driver{} }
@@ -95,6 +96,9 @@ type Request struct {
 	Body      string                  `json:"body,omitempty"`
 	Multipart []MultipartField        `json:"multipart,omitempty"`
 	Timeout   int                     `json:"timeoutMs,omitempty"` // 默认 30s
+	// Stream 为 true 时先推送 stream=start（状态/Headers）与若干 stream=chunk
+	// 分块事件，最后仍推送一条完整的 Response 事件作为权威结果。
+	Stream bool `json:"stream,omitempty"`
 }
 
 // buildMultipartBody 按字段顺序构造 multipart/form-data 请求体与 Content-Type。
@@ -170,6 +174,24 @@ type Response struct {
 	ReadError  string              `json:"readError,omitempty"`
 }
 
+// StreamStart 是流式响应（请求 stream: true）的首个事件：响应头已到达，
+// 状态、Headers 与最终 URL 先推给前端展示，响应体随后以 StreamChunk 分块到达。
+type StreamStart struct {
+	Stream     string              `json:"stream"` // 固定 "start"
+	Status     int                 `json:"status"`
+	StatusText string              `json:"statusText"`
+	Headers    map[string][]string `json:"headers"`
+	FinalURL   string              `json:"finalUrl"`
+}
+
+// StreamChunk 是流式响应的响应体分块。内容始终以 Base64 传输，避免分块边界
+// 切开 UTF-8 多字节字符；Bytes 为该分块的原始字节数。
+type StreamChunk struct {
+	Stream string `json:"stream"` // 固定 "chunk"
+	Base64 string `json:"base64"`
+	Bytes  int    `json:"bytes"`
+}
+
 // isBinaryBody 判断响应体是否应按二进制处理。
 // 非 UTF-8 或含 NUL 字节的内容无法无损按文本展示（如 GBK 页面、图片、压缩数据），
 // 一律视为二进制；字节本身是合法 UTF-8 但 Content-Type 明确为二进制媒体类型时
@@ -198,6 +220,40 @@ func isBinaryBody(contentType string, body []byte) bool {
 		ct == "application/octet-stream" || ct == "application/pdf" || ct == "application/zip" ||
 		ct == "application/gzip" || ct == "application/x-gzip" || ct == "application/x-tar" ||
 		ct == "application/wasm" || ct == "application/protobuf"
+}
+
+// readResponseBody 从 r 读取响应体，最多保留 maxResponseBytes 字节；每读到一段数据
+// 先回调 onChunk（可为 nil）再累积，供流式模式实时推送。truncated 表示原始响应
+// 超过上限（此时不再继续读取），readErr 记录读取过程中的非 EOF 错误。
+func readResponseBody(r io.Reader, onChunk func([]byte)) (body []byte, truncated bool, readErr error) {
+	buf := make([]byte, streamChunkSize)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			remaining := maxResponseBytes - len(body)
+			if n > remaining {
+				if remaining > 0 {
+					chunk := buf[:remaining]
+					body = append(body, chunk...)
+					if onChunk != nil {
+						onChunk(chunk)
+					}
+				}
+				return body, true, readErr
+			}
+			chunk := buf[:n]
+			body = append(body, chunk...)
+			if onChunk != nil {
+				onChunk(chunk)
+			}
+		}
+		if err != nil {
+			if err != io.EOF {
+				readErr = err
+			}
+			return body, false, readErr
+		}
+	}
 }
 
 func (d *Driver) Open(_ context.Context, id string, raw json.RawMessage, emit session.EventHandler) (session.Session, error) {
@@ -323,12 +379,31 @@ func (s *Session) Send(_ context.Context, data json.RawMessage) error {
 		return nil
 	}
 	defer resp.Body.Close()
-	// 多读 1 字节用于判断是否存在超出上限的内容，避免静默截断被误认为完整响应。
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	truncated := len(body) > maxResponseBytes
-	if truncated {
-		body = body[:maxResponseBytes]
+
+	headers := make(map[string][]string, len(resp.Header))
+	for k, values := range resp.Header {
+		headers[k] = append([]string(nil), values...)
 	}
+	finalURL := resp.Request.URL.String()
+	var onChunk func([]byte)
+	if req.Stream {
+		s.emitJSON(StreamStart{
+			Stream:     "start",
+			Status:     resp.StatusCode,
+			StatusText: resp.Status,
+			Headers:    headers,
+			FinalURL:   finalURL,
+		})
+		onChunk = func(chunk []byte) {
+			s.emitJSON(StreamChunk{
+				Stream: "chunk",
+				Base64: base64.StdEncoding.EncodeToString(chunk),
+				Bytes:  len(chunk),
+			})
+		}
+	}
+	// 最多多读 1 字节用于判断是否存在超出上限的内容，避免静默截断被误认为完整响应。
+	body, truncated, readErr := readResponseBody(resp.Body, onChunk)
 	// 读取错误（如服务端提前断连）不能静默吞掉，否则不完整响应体看起来像完整结果。
 	readError := ""
 	if readErr != nil && !truncated {
@@ -336,18 +411,13 @@ func (s *Session) Send(_ context.Context, data json.RawMessage) error {
 	}
 	duration := time.Since(start).Milliseconds()
 
-	headers := make(map[string][]string, len(resp.Header))
-	for k, values := range resp.Header {
-		headers[k] = append([]string(nil), values...)
-	}
-
 	payload := Response{
 		Status:     resp.StatusCode,
 		StatusText: resp.Status,
 		Headers:    headers,
 		SizeBytes:  len(body),
 		DurationMs: duration,
-		FinalURL:   resp.Request.URL.String(),
+		FinalURL:   finalURL,
 		Truncated:  truncated,
 		ReadError:  readError,
 	}
@@ -358,12 +428,17 @@ func (s *Session) Send(_ context.Context, data json.RawMessage) error {
 		payload.Body = string(body)
 	}
 
+	s.emitJSON(payload)
+	return nil
+}
+
+// emitJSON 推送一条 HTTP 响应类 message 事件（start / chunk / 完整响应）。
+func (s *Session) emitJSON(data any) {
 	s.emit(session.Event{
 		SessionID: s.id, Driver: "http", Type: session.EventMessage,
 		Direction: "in", Time: time.Now(),
-		Data: driverutil.EventJSON(payload),
+		Data: driverutil.EventJSON(data),
 	})
-	return nil
 }
 
 func (s *Session) Close() error {

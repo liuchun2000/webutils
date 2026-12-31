@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -48,6 +49,11 @@ func main() {
 	}
 
 	addr := net.JoinHostPort(*host, strconv.Itoa(*port))
+	if !isLoopbackHost(*host) {
+		// 本工具没有鉴权与 Origin 校验，绑定到非回环地址会把控制面暴露给其他主机；
+		// 只警告不阻止，由用户自行承担局域网暴露的风险。
+		log.Printf("WARNING: binding to %s exposes webutils to other network hosts; it has no authentication. Use -host 127.0.0.1 unless you accept that risk.", *host)
+	}
 
 	// 驱动注册：新增协议时在此追加一行
 	reg := session.NewRegistry()
@@ -74,7 +80,7 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	url := fmt.Sprintf("http://localhost:%d/", *port)
+	url := fmt.Sprintf("http://%s/", net.JoinHostPort(displayHost(*host), strconv.Itoa(*port)))
 	log.Printf("webutils serving at %s", url)
 
 	if *open {
@@ -100,6 +106,37 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}
+}
+
+// isLoopbackHost 判断绑定地址是否只接受本机访问。
+// localhost 与回环 IP（127.0.0.0/8、::1）视为回环；通配地址 0.0.0.0、::、
+// 局域网 IP 与普通主机名都按对外暴露处理。
+func isLoopbackHost(host string) bool {
+	h := trimHostBrackets(host)
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// displayHost 选择启动日志里展示的访问主机：通配绑定用 localhost 便于本机直接打开，
+// 指定具体地址时用用户给定的地址。
+func displayHost(host string) string {
+	h := trimHostBrackets(host)
+	if h == "0.0.0.0" || h == "::" {
+		return "localhost"
+	}
+	return h
+}
+
+// trimHostBrackets 去掉 IPv6 字面量外层的方括号，便于 net.ParseIP 识别。
+func trimHostBrackets(host string) string {
+	h := strings.TrimSpace(host)
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		return h[1 : len(h)-1]
+	}
+	return h
 }
 
 // portFromEnvOr 读取 WEBUTILS_PORT，无效时用默认值。

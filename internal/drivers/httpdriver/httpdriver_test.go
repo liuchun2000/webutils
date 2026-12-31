@@ -687,3 +687,165 @@ func TestMultipartValidationAndContentTypeOverride(t *testing.T) {
 		t.Fatal("no response event for file field")
 	}
 }
+
+func TestStreamingResponseEmitsStartChunksAndFinal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Stream", "yes")
+		w.WriteHeader(http.StatusCreated)
+		flusher, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "hello ")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		_, _ = io.WriteString(w, "wörld")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	events := make(chan session.Event, 32)
+	s, err := New().Open(context.Background(), "http-stream", json.RawMessage(`{}`), func(e session.Event) {
+		events <- e
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(Request{URL: srv.URL, Stream: true})
+	if err := s.Send(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	close(events)
+
+	var (
+		starts   []StreamStart
+		chunks   []StreamChunk
+		final    *Response
+		chunked  []byte
+		lastKind string
+	)
+	for e := range events {
+		if e.Type != session.EventMessage || e.Direction != "in" {
+			t.Fatalf("unexpected event %s/%s: %s", e.Type, e.Direction, e.Data)
+		}
+		var probe struct {
+			Stream string `json:"stream"`
+		}
+		if err := json.Unmarshal(e.Data, &probe); err != nil {
+			t.Fatal(err)
+		}
+		lastKind = probe.Stream
+		switch probe.Stream {
+		case "start":
+			var payload StreamStart
+			if err := json.Unmarshal(e.Data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			starts = append(starts, payload)
+		case "chunk":
+			var payload StreamChunk
+			if err := json.Unmarshal(e.Data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			chunks = append(chunks, payload)
+			decoded, err := base64.StdEncoding.DecodeString(payload.Base64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(decoded) != payload.Bytes {
+				t.Fatalf("chunk bytes = %d, want %d", len(decoded), payload.Bytes)
+			}
+			chunked = append(chunked, decoded...)
+		case "":
+			var payload Response
+			if err := json.Unmarshal(e.Data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			final = &payload
+		default:
+			t.Fatalf("unexpected stream marker %q", probe.Stream)
+		}
+	}
+	if len(starts) != 1 {
+		t.Fatalf("start events = %d, want 1", len(starts))
+	}
+	if starts[0].Status != http.StatusCreated || starts[0].Headers["X-Stream"][0] != "yes" || starts[0].FinalURL != srv.URL {
+		t.Fatalf("unexpected start payload: %+v", starts[0])
+	}
+	if len(chunks) == 0 {
+		t.Fatal("expected at least one chunk event")
+	}
+	if string(chunked) != "hello wörld" {
+		t.Fatalf("chunk data = %q, want %q", chunked, "hello wörld")
+	}
+	if final == nil {
+		t.Fatal("missing final response event")
+	}
+	if lastKind != "" {
+		t.Fatalf("last event marker = %q, want final response", lastKind)
+	}
+	if final.Body != "hello wörld" || final.Status != http.StatusCreated || final.Truncated || final.ReadError != "" {
+		t.Fatalf("unexpected final response: %+v", final)
+	}
+}
+
+func TestStreamingTruncationLimitsChunksAndFinalBody(t *testing.T) {
+	payload := bytes.Repeat([]byte("y"), maxResponseBytes+1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	// 4MB 响应按 16KB 分块约 256 条事件，缓冲需大于事件总数避免发送方阻塞。
+	events := make(chan session.Event, 1024)
+	s, err := New().Open(context.Background(), "http-stream-trunc", json.RawMessage(`{}`), func(e session.Event) {
+		events <- e
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(Request{URL: srv.URL, Stream: true})
+	if err := s.Send(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	close(events)
+
+	var (
+		chunkedBytes int
+		final        *Response
+	)
+	for e := range events {
+		var probe struct {
+			Stream string `json:"stream"`
+		}
+		if err := json.Unmarshal(e.Data, &probe); err != nil {
+			t.Fatal(err)
+		}
+		switch probe.Stream {
+		case "start":
+		case "chunk":
+			var payload StreamChunk
+			if err := json.Unmarshal(e.Data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			chunkedBytes += payload.Bytes
+		case "":
+			var payload Response
+			if err := json.Unmarshal(e.Data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			final = &payload
+		default:
+			t.Fatalf("unexpected stream marker %q", probe.Stream)
+		}
+	}
+	if final == nil {
+		t.Fatal("missing final response event")
+	}
+	if !final.Truncated || len(final.Body) != maxResponseBytes {
+		t.Fatalf("final truncated = %v, body length = %d, want true/%d", final.Truncated, len(final.Body), maxResponseBytes)
+	}
+	if chunkedBytes != maxResponseBytes {
+		t.Fatalf("chunk bytes = %d, want %d", chunkedBytes, maxResponseBytes)
+	}
+}

@@ -37,6 +37,7 @@ interface AppState extends EventSlice {
     timeoutMs?: number
     followRedirects?: boolean
     skipTlsVerify?: boolean
+    stream?: boolean
     proxy?: ProxyConfig
   }) => Promise<void>
   cancelHttpRequest: () => Promise<void>
@@ -99,6 +100,7 @@ export const useApp = create<AppState>((set, get) => ({
   httpSessionId: null,
   httpSessionProxyKey: null,
   lastResponse: null,
+  httpStreaming: null,
   httpHistory: [],
   httpPendingRequest: null,
   httpSelectedId: null,
@@ -161,6 +163,7 @@ export const useApp = create<AppState>((set, get) => ({
       if (req.multipart && req.multipart.length > 0) data.multipart = req.multipart
       else data.body = req.body || undefined
       if (req.timeoutMs && req.timeoutMs > 0) data.timeoutMs = req.timeoutMs
+      if (req.stream) data.stream = true
       const { key, config } = httpSessionConfig(req)
       const createHttpSession = async () => {
         const r = await rpc.call<{ sessionId: string }>('session.create', { driver: 'http', config })
@@ -193,6 +196,7 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (err) {
       set((s) => ({
         httpPendingRequest: null,
+        httpStreaming: null,
         logs: pushLog(s.logs, {
           kind: 'error',
           text: `send failed: ${err instanceof Error ? err.message : String(err)}`,
