@@ -41,6 +41,19 @@ export function formatResponseBody(body: string): string {
   }
 }
 
+// isJsonBody 判断响应体是否是可格式化的 JSON 对象或数组。
+// 只把以 { 或 [ 开头的解析成功内容视为 JSON，避免把纯数字、字符串字面量误判为 JSON。
+export function isJsonBody(body: string): boolean {
+  const trimmed = body.trim()
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return false
+  try {
+    JSON.parse(trimmed)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function formatByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   if (bytes < 1024) return `${bytes} B`
@@ -129,18 +142,80 @@ export function suggestExportName(
   return binary ? 'response.bin' : 'response.txt'
 }
 
+// isBinaryContentType 按 Content-Type 判断是否二进制内容，口径与后端 isBinaryBody 的
+// 类型判断保持一致，用于流式导出时缺省文件名与 MIME 回退。
+export function isBinaryContentType(contentType: string): boolean {
+  const ct = contentType.split(';')[0].trim().toLowerCase()
+  if (!ct) return false
+  if (ct.startsWith('text/') || ct.endsWith('+json') || ct.endsWith('+xml')) return false
+  switch (ct) {
+    case 'application/json':
+    case 'application/xml':
+    case 'application/javascript':
+    case 'application/x-javascript':
+    case 'application/ecmascript':
+    case 'application/x-www-form-urlencoded':
+    case 'image/svg+xml':
+      return false
+  }
+  return ct.startsWith('image/') || ct.startsWith('audio/') || ct.startsWith('video/')
+    || ct.startsWith('font/') || ct === 'application/octet-stream' || ct === 'application/pdf'
+    || ct === 'application/zip' || ct === 'application/gzip' || ct === 'application/x-gzip'
+    || ct === 'application/x-tar' || ct === 'application/wasm' || ct === 'application/protobuf'
+}
+
+// concatChunks 合并流式响应的分块字节；导出时按收到顺序还原原始响应体。
+export function concatChunks(chunks: ReadonlyArray<Uint8Array>): Uint8Array {
+  let total = 0
+  for (const chunk of chunks) total += chunk.length
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
+}
+
+function downloadBytes(bytes: Uint8Array, filename: string, contentType: string): void {
+  const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+  const blob = new Blob([body], { type: contentType })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
 // downloadResponseBody 把响应体按原始字节导出为文件。
 export function downloadResponseBody(resp: HttpResponseData): void {
   const bytes = responseBodyBytes(resp)
   const contentType = headerValue(resp.headers, 'content-type')
     || (resp.binary ? 'application/octet-stream' : 'text/plain;charset=utf-8')
-  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: contentType })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = suggestExportName(resp.finalUrl, resp.headers, resp.binary)
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 0)
+  downloadBytes(
+    bytes,
+    suggestExportName(resp.finalUrl, resp.headers, resp.binary),
+    contentType,
+  )
+}
+
+// downloadStreamingBody 把流式响应当前已接收的全部字节导出为文件。
+// 保存的是原始字节而非受预览上限截断的文本；服务端超过 4MB 时只包含已下发的部分。
+export function downloadStreamingBody(streaming: {
+  chunks: ReadonlyArray<Uint8Array>
+  headers?: Record<string, string[]>
+  finalUrl?: string
+}): void {
+  const bytes = concatChunks(streaming.chunks)
+  const headerType = headerValue(streaming.headers, 'content-type')
+  const binary = isBinaryContentType(headerType)
+  const contentType = headerType || (binary ? 'application/octet-stream' : 'text/plain;charset=utf-8')
+  downloadBytes(
+    bytes,
+    suggestExportName(streaming.finalUrl, streaming.headers, binary),
+    contentType,
+  )
 }

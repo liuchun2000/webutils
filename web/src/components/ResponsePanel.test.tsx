@@ -38,6 +38,17 @@ function findButton(label: string): HTMLButtonElement {
   return button
 }
 
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  setter?.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function bodyPre(): HTMLPreElement {
+  const pres = container.querySelectorAll('pre')
+  return pres[pres.length - 1]
+}
+
 describe('ResponsePanel', () => {
   it('renders binary bodies as Hex by default and switches to a lossy text view', () => {
     act(() => {
@@ -172,5 +183,65 @@ describe('ResponsePanel', () => {
       URL.revokeObjectURL = origRevoke
       click.mockRestore()
     }
+  })
+
+  it('toggles JSON between pretty-printed and raw text', () => {
+    act(() => {
+      root.render(<ResponsePanel resp={makeResponse({ body: '{"a":1}' })} onClear={() => {}} />)
+    })
+    expect(bodyPre().textContent).toBe('{\n  "a": 1\n}')
+    act(() => findButton('原始').click())
+    expect(bodyPre().textContent).toBe('{"a":1}')
+    act(() => findButton('格式化').click())
+    expect(bodyPre().textContent).toBe('{\n  "a": 1\n}')
+
+    // 非 JSON 响应不显示格式化开关。
+    act(() => {
+      root.render(<ResponsePanel resp={makeResponse({ body: 'plain text' })} onClear={() => {}} />)
+    })
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === '格式化')).toBe(false)
+  })
+
+  it('searches response text, highlights matches and steps through them', () => {
+    act(() => {
+      root.render(<ResponsePanel resp={makeResponse({ body: 'one two one' })} onClear={() => {}} />)
+    })
+    const input = container.querySelector('input[placeholder="搜索响应体"]') as HTMLInputElement
+    act(() => setInputValue(input, 'one'))
+    expect(container.textContent).toContain('1/2')
+    expect(container.querySelectorAll('mark')).toHaveLength(2)
+    expect(container.querySelectorAll('mark')[0].className).toContain('bg-amber-300')
+
+    act(() => findButton('下一处').click())
+    expect(container.textContent).toContain('2/2')
+    expect(container.querySelectorAll('mark')[1].className).toContain('bg-amber-300')
+
+    act(() => findButton('下一处').click())
+    expect(container.textContent).toContain('1/2')
+
+    act(() => findButton('上一处').click())
+    expect(container.textContent).toContain('2/2')
+
+    act(() => setInputValue(input, 'zzz'))
+    expect(container.textContent).toContain('无匹配')
+    expect(findButton('下一处').disabled).toBe(true)
+  })
+
+  it('resets the search when switching to another response', () => {
+    const first = makeResponse({ body: 'alpha' })
+    const second = makeResponse({ body: 'beta' })
+    act(() => {
+      root.render(<ResponsePanel resp={first} onClear={() => {}} />)
+    })
+    const input = container.querySelector('input[placeholder="搜索响应体"]') as HTMLInputElement
+    act(() => setInputValue(input, 'alpha'))
+    expect(container.textContent).toContain('1/1')
+
+    act(() => {
+      root.render(<ResponsePanel resp={second} onClear={() => {}} />)
+    })
+    const nextInput = container.querySelector('input[placeholder="搜索响应体"]') as HTMLInputElement
+    expect(nextInput.value).toBe('')
+    expect(container.textContent).not.toContain('1/1')
   })
 })

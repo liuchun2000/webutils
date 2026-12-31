@@ -20,6 +20,7 @@
 
 - HTTP 请求集合与环境变量：面板顶部可保存/加载常用请求（方法、URL、Headers、Body、Multipart 字段与超时/重定向/TLS/流式选项），支持多套环境变量；选中环境后在 URL、Headers、Body 与 Multipart 文本字段中替换 `{{变量名}}`，未定义变量阻止发送并提示，未选环境时按字面量发送；数据明文保存在浏览器 `localStorage`（`webutils.http.collections`）。
 - HTTP 流式响应查看：请求支持 `stream: true`，响应头到达即推送 `stream=start` 展示状态与 Headers，响应体按约 16KB 以 Base64 分块推送 `stream=chunk`，面板实时显示预览（上限 128 KB），结束后仍以完整 `Response` 事件写入历史与对比。
+- HTTP 响应体查看增强：文本响应支持 JSON「格式化/原始」切换与响应体内搜索（大小写可选、命中计数、上一处/下一处高亮跳转，最多列出前 500 处匹配）；流式响应面板支持「保存到文件」导出当前已接收的原始字节。
 - 绑定非回环地址（如 `-host 0.0.0.0`）时启动日志打印无鉴权警告；启动 URL 对通配绑定显示 `localhost`，对具体地址显示该地址。
 - 升级前端开发依赖 `@types/react` 与 `typescript-eslint`，并修复传递依赖 `minimatch` 的已知漏洞。
 - UDP 二进制载荷：探测报文可传 `binary: true` + `base64` 原始字节，非 UTF-8 / 含 NUL 的响应以 Base64 无损回传；面板新增「二进制」开关。

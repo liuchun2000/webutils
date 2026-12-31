@@ -6,11 +6,13 @@ import {
   formatByteSize,
   formatResponseBody,
   hexDump,
+  isJsonBody,
   responseBodyBytes,
   responseSizeBytes,
   suggestExportName,
   type BodyViewMode,
 } from '../lib/httpResponse'
+import { buildMatchSegments, findTextMatches } from '../lib/httpSearch'
 import ResponseCompare from './ResponseCompare'
 
 interface ResponsePanelProps {
@@ -35,6 +37,15 @@ function formatHistoryLabel(entry: HttpHistoryEntry): string {
   return `${entry.time} ${text.length > 64 ? `${text.slice(0, 61)}…` : text}`
 }
 
+// 搜索状态绑定到具体响应对象：切换到历史中的另一份响应时自动回到空搜索，
+// 避免上一份响应的关键词和命中位置影响新响应。
+interface SearchState {
+  resp: HttpResponseData
+  query: string
+  caseSensitive: boolean
+  active: number
+}
+
 export default function ResponsePanel({
   resp,
   onClear,
@@ -49,16 +60,44 @@ export default function ResponsePanel({
   const view = override?.resp === resp ? override.view : defaultView
   const setView = (mode: BodyViewMode) => setOverride({ resp, view: mode })
 
+  // JSON 默认缩进展示，可切换到原始文本；同样只对当前响应生效。
+  const [rawOverride, setRawOverride] = useState<{ resp: HttpResponseData; raw: boolean } | null>(null)
+  const rawJson = rawOverride?.resp === resp ? rawOverride.raw : false
+
   const [compare, setCompare] = useState(false)
   const [compareBaseId, setCompareBaseId] = useState<number | null>(null)
 
   const bytes = useMemo(() => responseBodyBytes(resp), [resp])
   const hex = useMemo(() => (view === 'hex' ? hexDump(bytes) : null), [view, bytes])
+  const jsonBody = useMemo(() => !resp.binary && isJsonBody(resp.body), [resp])
   const text = useMemo(() => {
     if (view !== 'text') return ''
     if (resp.binary) return new TextDecoder().decode(bytes)
-    return formatResponseBody(resp.body)
-  }, [view, resp, bytes])
+    return rawJson ? resp.body : formatResponseBody(resp.body)
+  }, [view, resp, bytes, rawJson])
+
+  const [searchState, setSearchState] = useState<SearchState | null>(null)
+  const search: SearchState = searchState?.resp === resp
+    ? searchState
+    : { resp, query: '', caseSensitive: false, active: 0 }
+  const updateSearch = (patch: Partial<Omit<SearchState, 'resp'>>) => {
+    setSearchState({ ...search, ...patch })
+  }
+  const matchResult = useMemo(
+    () => findTextMatches(text, search.query, { caseSensitive: search.caseSensitive }),
+    [text, search.query, search.caseSensitive],
+  )
+  const matchTotal = matchResult.indices.length
+  const activeMatch = matchTotal > 0 ? ((search.active % matchTotal) + matchTotal) % matchTotal : 0
+  const segments = useMemo(() => {
+    if (!search.query || matchTotal === 0) return null
+    return buildMatchSegments(text, matchResult.indices, search.query.length, activeMatch)
+  }, [text, search.query, matchResult, activeMatch, matchTotal])
+  const stepMatch = (delta: number) => {
+    if (matchTotal === 0) return
+    updateSearch({ active: (activeMatch + delta + matchTotal) % matchTotal })
+  }
+
   const size = responseSizeBytes(resp)
   const exportName = suggestExportName(resp.finalUrl, resp.headers, resp.binary)
 
@@ -80,6 +119,8 @@ export default function ResponsePanel({
     resp.status < 400 ? 'text-green-700' : resp.status < 500 ? 'text-amber-700' : 'text-red-700'
   const viewButtonClass = (mode: BodyViewMode) =>
     `px-1.5 py-0.5 ${view === mode ? 'bg-zinc-700 text-white' : 'bg-white text-zinc-500 hover:text-zinc-700'}`
+  const jsonButtonClass = (active: boolean) =>
+    `px-1.5 py-0.5 ${active ? 'bg-zinc-700 text-white' : 'bg-white text-zinc-500 hover:text-zinc-700'}`
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white">
@@ -183,6 +224,16 @@ export default function ResponsePanel({
                   Response body read error: {resp.readError}
                 </span>
               )}
+              {view === 'text' && jsonBody && (
+                <div className="inline-flex overflow-hidden rounded border border-zinc-200">
+                  <button onClick={() => setRawOverride({ resp, raw: false })} className={jsonButtonClass(!rawJson)}>
+                    格式化
+                  </button>
+                  <button onClick={() => setRawOverride({ resp, raw: true })} className={jsonButtonClass(rawJson)}>
+                    原始
+                  </button>
+                </div>
+              )}
               <div className="ml-auto inline-flex overflow-hidden rounded border border-zinc-200">
                 <button onClick={() => setView('text')} className={viewButtonClass('text')}>文本</button>
                 <button onClick={() => setView('hex')} className={viewButtonClass('hex')}>Hex</button>
@@ -195,7 +246,58 @@ export default function ResponsePanel({
                     二进制内容按 UTF-8 解码可能有乱码，建议查看 Hex 或导出。
                   </div>
                 )}
-                <pre className="whitespace-pre-wrap font-mono text-xs text-zinc-800">{text}</pre>
+                <div className="mb-2 flex flex-wrap items-center gap-1.5 text-xs">
+                  <input
+                    value={search.query}
+                    onChange={(e) => updateSearch({ query: e.target.value, active: 0 })}
+                    placeholder="搜索响应体"
+                    className="w-40 rounded border border-zinc-200 px-1.5 py-0.5 text-xs text-zinc-700 outline-none focus:border-teal-500"
+                  />
+                  <label className="flex items-center gap-1 text-zinc-500">
+                    <input
+                      type="checkbox"
+                      checked={search.caseSensitive}
+                      onChange={(e) => updateSearch({ caseSensitive: e.target.checked, active: 0 })}
+                    />
+                    区分大小写
+                  </label>
+                  {search.query && (
+                    <span className="text-zinc-500">
+                      {matchTotal > 0
+                        ? `${activeMatch + 1}/${matchTotal}${matchResult.limited ? '+' : ''}`
+                        : '无匹配'}
+                      {matchResult.limited && (
+                        <span className="ml-1 text-zinc-400">（仅列出前 {matchTotal} 处）</span>
+                      )}
+                    </span>
+                  )}
+                  <button
+                    onClick={() => stepMatch(-1)}
+                    disabled={matchTotal === 0}
+                    className="rounded border border-zinc-200 px-1.5 py-0.5 text-zinc-500 hover:text-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    上一处
+                  </button>
+                  <button
+                    onClick={() => stepMatch(1)}
+                    disabled={matchTotal === 0}
+                    className="rounded border border-zinc-200 px-1.5 py-0.5 text-zinc-500 hover:text-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    下一处
+                  </button>
+                </div>
+                <pre className="whitespace-pre-wrap font-mono text-xs text-zinc-800">
+                  {segments
+                    ? segments.map((segment, index) => (segment.match ? (
+                      <mark
+                        key={index}
+                        className={segment.active ? 'bg-amber-300 text-zinc-900' : 'bg-yellow-100 text-zinc-900'}
+                      >
+                        {segment.text}
+                      </mark>
+                    ) : segment.text))
+                    : text}
+                </pre>
               </>
             ) : (
               hex && (

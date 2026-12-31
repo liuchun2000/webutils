@@ -1,6 +1,7 @@
 // 流式 HTTP 响应面板：完整响应到达前展示状态、Headers 与逐步累积的响应体预览。
+// 可直接保存已接收到的原始字节，不必等完整响应或受预览文本上限影响。
 import { MAX_HTTP_STREAM_PREVIEW_CHARS, type HttpStreamingState } from '../lib/eventReducer'
-import { formatByteSize } from '../lib/httpResponse'
+import { downloadStreamingBody, formatByteSize } from '../lib/httpResponse'
 
 interface StreamingResponsePanelProps {
   streaming: HttpStreamingState
@@ -9,12 +10,21 @@ interface StreamingResponsePanelProps {
 export default function StreamingResponsePanel({ streaming }: StreamingResponsePanelProps) {
   const statusColor =
     streaming.status < 400 ? 'text-green-700' : streaming.status < 500 ? 'text-amber-700' : 'text-red-700'
+  const receivedBytes = streaming.chunks.reduce((sum, chunk) => sum + chunk.length, 0)
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white">
       <div className="flex items-center gap-3 border-b border-zinc-200 px-3 py-2 text-sm">
         <span className={`font-semibold ${statusColor}`}>{streaming.status || '—'}</span>
         <span className="min-w-0 truncate text-zinc-500">{streaming.statusText}</span>
         <span className="ml-auto shrink-0 rounded bg-teal-50 px-1.5 py-0.5 text-xs text-teal-700">流式接收中…</span>
+        <button
+          onClick={() => downloadStreamingBody(streaming)}
+          disabled={receivedBytes === 0}
+          title="保存当前已接收的原始字节（服务端最多下发 4MB）"
+          className="shrink-0 text-xs text-zinc-500 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          保存到文件
+        </button>
         <span className="shrink-0 text-xs text-zinc-400">{formatByteSize(streaming.bytes)}</span>
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-3 py-2">

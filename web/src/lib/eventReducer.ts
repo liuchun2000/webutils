@@ -84,6 +84,8 @@ export interface HttpResponseData {
 
 // 流式响应的进行中状态：响应头到达后即展示，响应体分块累积为 UTF-8 预览文本，
 // 完整响应事件到达后被 ResponsePanel 的权威结果替换。
+// chunks 保留已收到的原始分块字节（服务端最多下发 4MB），供流式过程中导出文件；
+// text 只是受预览上限截断的展示文本。
 export interface HttpStreamingState {
   status: number
   statusText: string
@@ -92,6 +94,7 @@ export interface HttpStreamingState {
   text: string
   bytes: number
   previewTruncated: boolean
+  chunks: Uint8Array[]
 }
 
 // 已发出的 HTTP 请求信息：响应事件到达时用于拼装历史条目。
@@ -284,6 +287,7 @@ export const reduceHttpEvent: DriverEventHandlers = {
             text: '',
             bytes: 0,
             previewTruncated: false,
+            chunks: [],
           },
         }
       }
@@ -308,7 +312,13 @@ export const reduceHttpEvent: DriverEventHandlers = {
         }
         return {
           ...s,
-          httpStreaming: { ...current, text, bytes: bytesTotal, previewTruncated },
+          httpStreaming: {
+            ...current,
+            text,
+            bytes: bytesTotal,
+            previewTruncated,
+            chunks: bytes.length > 0 ? [...current.chunks, bytes] : current.chunks,
+          },
         }
       }
       const response = e.data as HttpResponseData

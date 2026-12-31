@@ -84,7 +84,7 @@ describe('reduceSessionEvent', () => {
     }), base)
     expect(started.httpStreaming).toEqual({
       status: 200, statusText: '200 OK', headers: { 'Content-Type': ['text/plain'] },
-      finalUrl: 'https://example.com/stream', text: '', bytes: 0, previewTruncated: false,
+      finalUrl: 'https://example.com/stream', text: '', bytes: 0, previewTruncated: false, chunks: [],
     })
     expect(started.httpHistory).toHaveLength(0)
 
@@ -95,6 +95,7 @@ describe('reduceSessionEvent', () => {
       stream: 'chunk', base64: encode('wörld'), bytes: 6,
     }), firstChunk)
     expect(secondChunk.httpStreaming).toMatchObject({ text: 'hello wörld', bytes: 12, previewTruncated: false })
+    expect(secondChunk.httpStreaming?.chunks.map((chunk) => new TextDecoder().decode(chunk))).toEqual(['hello ', 'wörld'])
     expect(secondChunk.httpHistory).toHaveLength(0)
 
     const finalResp = {
@@ -114,7 +115,7 @@ describe('reduceSessionEvent', () => {
     const base: EventSlice = {
       ...emptyEventSlice(), activeDriver: 'http', httpSessionId: 'http-1',
       httpStreaming: {
-        status: 200, statusText: 'OK', headers: {}, finalUrl: '', text: '', bytes: 0, previewTruncated: false,
+        status: 200, statusText: 'OK', headers: {}, finalUrl: '', text: '', bytes: 0, previewTruncated: false, chunks: [],
       },
     }
     const bytes = new TextEncoder().encode('hello 你好 world')
@@ -144,6 +145,7 @@ describe('reduceSessionEvent', () => {
       ...emptyEventSlice(), activeDriver: 'http', httpSessionId: 'http-1',
       httpStreaming: {
         status: 200, statusText: 'OK', headers: {}, finalUrl: '', text: 'x', bytes: 1, previewTruncated: false,
+        chunks: [new TextEncoder().encode('x')],
       },
     }
     const invalid = apply(mk('http', 'message', 'http-1', { stream: 'chunk', base64: '!!!', bytes: 1 }), base)

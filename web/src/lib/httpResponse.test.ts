@@ -4,10 +4,14 @@ import type { HttpResponseData } from './eventReducer'
 import {
   base64ToBytes,
   bytesEqual,
+  concatChunks,
   downloadResponseBody,
+  downloadStreamingBody,
   formatByteSize,
   formatResponseBody,
   hexDump,
+  isBinaryContentType,
+  isJsonBody,
   responseBodyBytes,
   responseSizeBytes,
   suggestExportName,
@@ -58,6 +62,67 @@ describe('formatResponseBody', () => {
   it('pretty prints valid JSON and keeps non-JSON text unchanged', () => {
     expect(formatResponseBody('{"a":1}')).toBe('{\n  "a": 1\n}')
     expect(formatResponseBody('plain text')).toBe('plain text')
+  })
+})
+
+describe('isJsonBody', () => {
+  it('accepts JSON objects and arrays and rejects literals and plain text', () => {
+    expect(isJsonBody('{"a":1}')).toBe(true)
+    expect(isJsonBody('  [1, 2] ')).toBe(true)
+    expect(isJsonBody('123')).toBe(false)
+    expect(isJsonBody('"text"')).toBe(false)
+    expect(isJsonBody('plain text')).toBe(false)
+    expect(isJsonBody('{bad')).toBe(false)
+    expect(isJsonBody('')).toBe(false)
+  })
+})
+
+describe('isBinaryContentType', () => {
+  it('matches the backend binary type heuristic', () => {
+    expect(isBinaryContentType('application/json; charset=utf-8')).toBe(false)
+    expect(isBinaryContentType('text/plain; charset=utf-8')).toBe(false)
+    expect(isBinaryContentType('image/svg+xml')).toBe(false)
+    expect(isBinaryContentType('image/png')).toBe(true)
+    expect(isBinaryContentType('application/octet-stream')).toBe(true)
+    expect(isBinaryContentType('')).toBe(false)
+  })
+})
+
+describe('concatChunks', () => {
+  it('joins chunk bytes in order', () => {
+    const merged = concatChunks([new Uint8Array([1, 2]), new Uint8Array([]), new Uint8Array([3])])
+    expect(Array.from(merged)).toEqual([1, 2, 3])
+    expect(concatChunks([]).length).toBe(0)
+  })
+})
+
+describe('downloadStreamingBody', () => {
+  it('downloads all received bytes with content type and suggested filename', async () => {
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    const createObjectURL = vi.fn<(blob: Blob) => string>(() => 'blob:stream')
+    URL.createObjectURL = createObjectURL
+    URL.revokeObjectURL = vi.fn()
+    const downloaded: string[] = []
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloaded.push(this.download)
+    })
+    try {
+      downloadStreamingBody({
+        chunks: [new Uint8Array([0x68, 0x69]), new Uint8Array([0x21])],
+        headers: { 'content-type': ['text/plain; charset=utf-8'] },
+        finalUrl: 'https://example.com/stream/result',
+      })
+      expect(click).toHaveBeenCalledTimes(1)
+      expect(downloaded).toEqual(['result'])
+      const blob = createObjectURL.mock.calls[0][0] as Blob
+      expect(blob.type).toBe('text/plain; charset=utf-8')
+      expect(new TextDecoder().decode(await blob.arrayBuffer())).toBe('hi!')
+    } finally {
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
+      click.mockRestore()
+    }
   })
 })
 
