@@ -85,7 +85,7 @@ const SshTerminal = forwardRef<SshTerminalHandle, {
       const value = command.trim()
       if (!value) return Promise.resolve()
       if (checkPendingInput()) {
-        return Promise.reject(new Error('终端当前有未提交输入或正在运行程序，请先清空后再运行历史命令'))
+        return Promise.reject(new Error('terminal has pending input or a running program; clear it before running a history command'))
       }
       const task = queueRef.current.then(() => callbacksRef.current.onInput(`${value}\r`))
       queueRef.current = task.catch((error: unknown) => {

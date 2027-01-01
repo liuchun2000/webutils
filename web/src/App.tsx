@@ -3,6 +3,7 @@ import { useApp } from './store'
 import StatusBar from './components/StatusBar'
 import EventLog from './components/EventLog'
 import ResponsePanel from './components/ResponsePanel'
+import StreamingResponsePanel from './components/StreamingResponsePanel'
 import { DRIVER_SPECS } from './drivers/registry'
 import { clearSavedCredentials } from './lib/credentialStorage'
 
@@ -10,6 +11,10 @@ export default function App() {
   const [credentialNotice, setCredentialNotice] = useState('')
   const init = useApp((s) => s.init)
   const response = useApp((s) => s.lastResponse)
+  const httpStreaming = useApp((s) => s.httpStreaming)
+  const httpHistory = useApp((s) => s.httpHistory)
+  const httpSelectedId = useApp((s) => s.httpSelectedId)
+  const selectHttpResponse = useApp((s) => s.selectHttpResponse)
   const clearResponse = useApp((s) => s.clearResponse)
   const drivers = useApp((s) => s.drivers)
   const activeDriver = useApp((s) => s.activeDriver)
@@ -51,7 +56,17 @@ export default function App() {
             <EventLog />
           </section>
           <section className="flex min-h-0 flex-col lg:w-2/5">
-            {response ? <ResponsePanel resp={response} onClear={clearResponse} /> : <div className="flex min-h-0 flex-1 items-center justify-center border border-zinc-200 bg-white text-sm text-zinc-400">暂无响应</div>}
+            {httpStreaming ? (
+              <StreamingResponsePanel streaming={httpStreaming} />
+            ) : response ? (
+              <ResponsePanel
+                resp={response}
+                history={httpHistory}
+                selectedId={httpSelectedId}
+                onSelect={selectHttpResponse}
+                onClear={clearResponse}
+              />
+            ) : <div className="flex min-h-0 flex-1 items-center justify-center border border-zinc-200 bg-white text-sm text-zinc-400">暂无响应</div>}
           </section>
         </main>}
         {spec?.layout === 'protocol' && Console && <main className="flex min-h-0 flex-1 flex-col p-4">

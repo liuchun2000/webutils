@@ -50,7 +50,7 @@ class RpcClient {
     }
     ws.onclose = () => {
       this.setStatus('closed')
-      this.rejectSentPending(new Error('WebSocket 连接已断开，请重试'))
+      this.rejectSentPending(new Error('WebSocket connection closed, please retry'))
       // 固定 1500ms 后重连（本地服务重启后自动恢复）
       if (!this.closedByUser && this.reconnectTimer === null) {
         this.reconnectTimer = setTimeout(() => {
@@ -103,7 +103,7 @@ class RpcClient {
     clearTimeout(p.timer)
     p.timer = setTimeout(() => {
       if (this.pending.delete(id)) {
-        p.reject(new Error(p.sent ? 'WebSocket 请求超时' : 'WebSocket 连接超时，请检查本地服务'))
+        p.reject(new Error(p.sent ? 'WebSocket request timed out' : 'WebSocket connection timed out, check the local service'))
       }
     }, p.sent ? CALL_TIMEOUT_MS : CONNECT_WAIT_MS)
   }

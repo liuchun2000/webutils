@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -122,6 +124,77 @@ func TestDriverCloseEventReapsSession(t *testing.T) {
 	if err := manager.Send(context.Background(), "owner", id, nil); err == nil {
 		t.Fatal("Send to reaped session should fail")
 	}
+}
+
+func TestCloseByConnAndCloseAll(t *testing.T) {
+	registry := NewRegistry()
+	driver := &trackedDriver{sessions: make(map[string]*trackedSession)}
+	registry.Register(driver)
+	manager := NewManager(registry)
+
+	idA, err := manager.Create(context.Background(), "conn-1", "tracked", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := manager.Create(context.Background(), "conn-1", "tracked", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idC, err := manager.Create(context.Background(), "conn-2", "tracked", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 连接断开只回收其名下会话，其他连接不受影响。
+	manager.CloseByConn("conn-1")
+	if manager.OwnerOf(idA) != "" || manager.OwnerOf(idB) != "" {
+		t.Fatalf("owners after CloseByConn = %q, %q; want empty", manager.OwnerOf(idA), manager.OwnerOf(idB))
+	}
+	if !driver.closed(idA) || !driver.closed(idB) {
+		t.Fatal("CloseByConn did not Close its sessions")
+	}
+	if manager.OwnerOf(idC) != "conn-2" || driver.closed(idC) {
+		t.Fatal("CloseByConn closed a session owned by another connection")
+	}
+
+	// 进程退出路径：CloseAll 关闭剩余全部会话。
+	manager.CloseAll()
+	if manager.OwnerOf(idC) != "" || !driver.closed(idC) {
+		t.Fatal("CloseAll did not close remaining sessions")
+	}
+}
+
+type trackedDriver struct {
+	mu       sync.Mutex
+	sessions map[string]*trackedSession
+}
+
+func (d *trackedDriver) Name() string { return "tracked" }
+func (d *trackedDriver) Open(_ context.Context, id string, _ json.RawMessage, _ EventHandler) (Session, error) {
+	s := &trackedSession{id: id}
+	d.mu.Lock()
+	d.sessions[id] = s
+	d.mu.Unlock()
+	return s, nil
+}
+func (d *trackedDriver) closed(id string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s, ok := d.sessions[id]
+	return ok && s.closed.Load()
+}
+
+type trackedSession struct {
+	id     string
+	closed atomic.Bool
+}
+
+func (s *trackedSession) ID() string                                  { return s.id }
+func (s *trackedSession) Driver() string                              { return "tracked" }
+func (s *trackedSession) Send(context.Context, json.RawMessage) error { return nil }
+func (s *trackedSession) Close() error {
+	s.closed.Store(true)
+	return nil
 }
 
 func TestSendAndCloseRejectNonOwner(t *testing.T) {

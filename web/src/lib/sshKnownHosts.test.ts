@@ -33,18 +33,18 @@ afterEach(() => {
 
 describe('parseHostKeyChallenge', () => {
   it('解析信任库指纹变更错误中的旧/新指纹', () => {
-    expect(parseHostKeyChallenge(`SSH 主机指纹已变更；此前信任：${FP_A}；当前指纹：${FP_B}`))
+    expect(parseHostKeyChallenge(`SSH host key changed; previously trusted: ${FP_A}; current fingerprint: ${FP_B}`))
       .toEqual({ kind: 'changed', expected: FP_A, actual: FP_B })
   })
 
   it('解析显式指纹不匹配错误中的真实指纹', () => {
-    expect(parseHostKeyChallenge(`SSH 主机指纹不匹配；当前指纹：${FP_B}`))
+    expect(parseHostKeyChallenge(`SSH host key mismatch; current fingerprint: ${FP_B}`))
       .toEqual({ kind: 'mismatch', actual: FP_B })
   })
 
   it('非主机密钥错误返回 null', () => {
     expect(parseHostKeyChallenge('ssh: handshake failed: EOF')).toBeNull()
-    expect(parseHostKeyChallenge('SSH 主机指纹不匹配；当前指纹：无指纹')).toBeNull()
+    expect(parseHostKeyChallenge('SSH host key mismatch; current fingerprint: none')).toBeNull()
   })
 })
 

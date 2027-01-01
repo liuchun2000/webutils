@@ -3,6 +3,8 @@ import { useApp } from '../store'
 import { useSavedValue } from '../lib/savedSettings'
 import { toProxyPayload } from '../lib/proxy'
 import { buildMqttConnectConfig, MQTT_MAX_KEEP_ALIVE, MQTT_NEVER_EXPIRE } from '../lib/mqttConnectConfig'
+import { buildMqttPublishProperties, formatMqttProperties } from '../lib/mqttProperties'
+import { normalizeBase64 } from '../lib/base64'
 import { ProxyFields, useProxyState } from './ProxyFields'
 import ConnectionStatus from './ConnectionStatus'
 
@@ -40,6 +42,12 @@ export default function MqttConsole() {
   const [subscribeQos, setSubscribeQos] = useSavedValue('mqtt.subscribeQos', '0')
   const [publishQos, setPublishQos] = useSavedValue('mqtt.publishQos', '0')
   const [publishRetain, setPublishRetain] = useSavedValue('mqtt.publishRetain', false)
+  const [publishBinary, setPublishBinary] = useSavedValue('mqtt.publishBinary', false)
+  const [propContentType, setPropContentType] = useSavedValue('mqtt.publishContentType', '')
+  const [propResponseTopic, setPropResponseTopic] = useSavedValue('mqtt.publishResponseTopic', '')
+  const [propCorrelationData, setPropCorrelationData] = useSavedValue('mqtt.publishCorrelationData', '')
+  const [propMessageExpiry, setPropMessageExpiry] = useSavedValue('mqtt.publishMessageExpiry', '')
+  const [propUserProperties, setPropUserProperties] = useSavedValue('mqtt.publishUserProperties', '')
   const [proxyState, proxySetters] = useProxyState('mqtt')
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([])
   const [error, setError] = useState('')
@@ -73,7 +81,7 @@ export default function MqttConsole() {
     // 否则会出现「列表显示已订阅、实际却收不到消息」。首次连接时列表为空，不执行。
     for (const item of subscriptions) {
       try { await sendSession(sid, { action: 'subscribe', topic: item.topic, subscribeQos: item.qos }) }
-      catch (e) { setError(`恢复订阅 ${item.topic} 失败：${e instanceof Error ? e.message : String(e)}`) }
+      catch (e) { setError(`failed to restore subscription ${item.topic}: ${e instanceof Error ? e.message : String(e)}`) }
     }
   }
   const disconnect = async () => {
@@ -93,7 +101,28 @@ export default function MqttConsole() {
   }
   const publish = async () => {
     if (!publishTopic.trim()) return
-    await send('publish', { topic: publishTopic.trim(), payload, publishQos: Number(publishQos), retain: publishRetain });
+    const extra: Record<string, unknown> = { topic: publishTopic.trim(), publishQos: Number(publishQos), retain: publishRetain }
+    if (publishBinary) {
+      const normalized = normalizeBase64(payload)
+      if (normalized === null) { setError('binary content must be valid Base64 text'); return }
+      extra.binary = true
+      extra.base64 = normalized
+    } else {
+      extra.payload = payload
+    }
+    // 消息属性仅 MQTT 5.0 支持；低版本不发送，由后端对显式属性返回明确错误。
+    if (version === '5.0') {
+      const built = buildMqttPublishProperties({
+        contentType: propContentType,
+        responseTopic: propResponseTopic,
+        correlationData: propCorrelationData,
+        messageExpiry: propMessageExpiry,
+        userProperties: propUserProperties,
+      })
+      if (!built.ok) { setError(built.error); return }
+      if (built.properties) extra.properties = built.properties
+    }
+    await send('publish', extra)
   }
 
   return <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
@@ -144,10 +173,39 @@ export default function MqttConsole() {
             放底部会被推出首屏，用户就看不到断开原因了。 */}
         <ConnectionStatus driver="mqtt" />
         <div className="min-h-[160px] flex-1 overflow-auto bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100">
-          {messages.map(item => <div key={item.id} className="mb-3 border-b border-zinc-800 pb-2 last:border-0"><div className="mb-1 flex flex-wrap gap-2 text-[11px] text-zinc-400"><span className={item.direction === 'out' ? 'text-sky-300' : 'text-emerald-300'}>{item.direction === 'out' ? '发送' : item.direction === 'in' ? '接收' : '系统'}</span><span>{item.time}</span>{item.topic && <span className="text-amber-300">{item.topic}</span>}{item.qos !== undefined && <span>QoS {item.qos}</span>}{item.retain && <span>Retain</span>}</div><pre className="whitespace-pre-wrap break-all">{item.payload ?? (item.connected ? `连接成功（MQTT ${item.version}）` : item.action ?? '')}</pre></div>)}
+          {messages.map(item => {
+            const propsText = formatMqttProperties(item.properties)
+            const payloadText = item.binary
+              ? `base64: ${item.base64 ?? ''}`
+              : item.payload ?? (item.connected ? `连接成功（MQTT ${item.version}）` : item.action ?? '')
+            return <div key={item.id} className="mb-3 border-b border-zinc-800 pb-2 last:border-0">
+              <div className="mb-1 flex flex-wrap gap-2 text-[11px] text-zinc-400">
+                <span className={item.direction === 'out' ? 'text-sky-300' : 'text-emerald-300'}>{item.direction === 'out' ? '发送' : item.direction === 'in' ? '接收' : '系统'}</span>
+                <span>{item.time}</span>
+                {item.topic && <span className="text-amber-300">{item.topic}</span>}
+                {item.qos !== undefined && <span>QoS {item.qos}</span>}
+                {item.retain && <span>Retain</span>}
+                {item.binary && <span className="text-amber-300">Binary {item.bytes ?? 0} B</span>}
+              </div>
+              <pre className="whitespace-pre-wrap break-all">{payloadText}</pre>
+              {propsText && <pre className="mt-1 whitespace-pre-wrap break-all border-l-2 border-zinc-700 pl-2 text-[11px] text-zinc-400">{propsText}</pre>}
+            </div>
+          })}
           {messages.length === 0 && <span className="text-zinc-500">连接后等待消息</span>}
         </div>
-        <div className="border-t border-zinc-200 p-2"><div className="mb-2 flex gap-2"><input disabled={!connected} value={publishTopic} onChange={e => setPublishTopic(e.target.value)} placeholder="主题" className={`${inputClass} min-w-0 flex-1`} /><select disabled={!connected} value={publishQos} onChange={e => setPublishQos(e.target.value)} className={inputClass}><option value="0">发布 QoS 0</option><option value="1">发布 QoS 1</option><option value="2">发布 QoS 2</option></select><label className="flex h-9 items-center gap-1 text-xs text-zinc-600"><input disabled={!connected} type="checkbox" checked={publishRetain} onChange={e => setPublishRetain(e.target.checked)} />发布 Retain</label></div>        <div className="flex gap-2"><textarea disabled={!connected} value={payload} onChange={e => setPayload(e.target.value)} placeholder="消息内容" className="min-h-16 min-w-0 flex-1 resize-y rounded border border-zinc-300 p-2 font-mono text-sm" /><button disabled={!connected || !publishTopic.trim()} onClick={publish} className={`${primaryClass} self-end`}>发布</button></div></div>
+        <div className="border-t border-zinc-200 p-2"><div className="mb-2 flex gap-2"><input disabled={!connected} value={publishTopic} onChange={e => setPublishTopic(e.target.value)} placeholder="主题" className={`${inputClass} min-w-0 flex-1`} /><select disabled={!connected} value={publishQos} onChange={e => setPublishQos(e.target.value)} className={inputClass}><option value="0">发布 QoS 0</option><option value="1">发布 QoS 1</option><option value="2">发布 QoS 2</option></select><label className="flex h-9 items-center gap-1 text-xs text-zinc-600"><input disabled={!connected} type="checkbox" checked={publishRetain} onChange={e => setPublishRetain(e.target.checked)} />发布 Retain</label><label className="flex h-9 items-center gap-1 text-xs text-zinc-600"><input disabled={!connected} type="checkbox" checked={publishBinary} onChange={e => setPublishBinary(e.target.checked)} />二进制</label></div>
+          <div className="flex gap-2"><textarea disabled={!connected} value={payload} onChange={e => setPayload(e.target.value)} placeholder={publishBinary ? 'Base64 内容…' : '消息内容'} className="min-h-16 min-w-0 flex-1 resize-y rounded border border-zinc-300 p-2 font-mono text-sm" /><button disabled={!connected || !publishTopic.trim()} onClick={publish} className={`${primaryClass} self-end`}>发布</button></div>
+          {version === '5.0' && <details className="mt-2 text-xs text-zinc-600">
+            <summary className="cursor-pointer">MQTT 5.0 消息属性（可选）</summary>
+            <div className="mt-2 flex flex-wrap items-end gap-2">
+              <Field label="Content Type"><input disabled={!connected} value={propContentType} onChange={e => setPropContentType(e.target.value)} placeholder="application/json" className={`${inputClass} w-40`} /></Field>
+              <Field label="Response Topic"><input disabled={!connected} value={propResponseTopic} onChange={e => setPropResponseTopic(e.target.value)} className={`${inputClass} w-40`} /></Field>
+              <Field label="Correlation Data"><input disabled={!connected} value={propCorrelationData} onChange={e => setPropCorrelationData(e.target.value)} className={`${inputClass} w-36`} /></Field>
+              <Field label="消息过期 (s)"><input disabled={!connected} type="number" min={0} value={propMessageExpiry} onChange={e => setPropMessageExpiry(e.target.value)} className={`${inputClass} w-28`} /></Field>
+              <Field label="用户属性（每行 key: value）"><textarea disabled={!connected} value={propUserProperties} onChange={e => setPropUserProperties(e.target.value)} rows={1} spellCheck={false} placeholder="trace: abc" className="h-9 w-56 resize-none rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-teal-700 disabled:bg-zinc-100" /></Field>
+            </div>
+          </details>}
+        </div>
       </section>
     </div>
   </div>

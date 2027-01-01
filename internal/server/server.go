@@ -33,6 +33,11 @@ func New(mgr *session.Manager, gw *gateway.Gateway, distFS fs.FS) http.Handler {
 	// SPA 静态资源：index.html 兜底，支持前端路由
 	static := http.FileServerFS(distFS)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			// 未知 API 路径返回 404，避免被 SPA 兜底成 index.html 200 误导脚本调用方
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
 		if r.URL.Path != "/" && !strings.Contains(r.URL.Path, ".") {
 			// 无扩展名的路径交给 SPA 的 index.html
 			serveIndex(w, distFS)
@@ -54,7 +59,7 @@ func canonicalLoopbackHost(next http.Handler) http.Handler {
 		if err != nil {
 			host = r.Host
 		}
-		if r.Method == http.MethodGet && host == "127.0.0.1" && r.URL.Path != "/ws" && !strings.HasPrefix(r.URL.Path, "/api/") {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && host == "127.0.0.1" && r.URL.Path != "/ws" && !strings.HasPrefix(r.URL.Path, "/api/") {
 			target := "http://localhost"
 			if port != "" {
 				target += ":" + port

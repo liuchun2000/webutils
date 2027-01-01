@@ -3,6 +3,7 @@ package mqttdriver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -123,6 +124,35 @@ func TestEmitLinkStateOnlyOnChange(t *testing.T) {
 	s.emitLinkState(false)
 	if want := []string{"down", "up"}; !reflect.DeepEqual(states, want) {
 		t.Fatalf("link states = %v, want %v", states, want)
+	}
+}
+
+type fakeToken struct {
+	done chan struct{}
+	err  error
+}
+
+func (t *fakeToken) Wait() bool                     { <-t.done; return true }
+func (t *fakeToken) WaitTimeout(time.Duration) bool { <-t.done; return true }
+func (t *fakeToken) Done() <-chan struct{}          { return t.done }
+func (t *fakeToken) Error() error                   { return t.err }
+
+func TestWaitTokenRespectsContextAndError(t *testing.T) {
+	ok := &fakeToken{done: make(chan struct{})}
+	close(ok.done)
+	if err := waitToken(context.Background(), ok); err != nil {
+		t.Fatalf("completed token error = %v", err)
+	}
+	failed := &fakeToken{done: make(chan struct{}), err: errors.New("broker error")}
+	close(failed.done)
+	if err := waitToken(context.Background(), failed); err == nil || err.Error() != "broker error" {
+		t.Fatalf("failed token error = %v, want broker error", err)
+	}
+	blocked := &fakeToken{done: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := waitToken(ctx, blocked); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("blocked token error = %v, want deadline exceeded", err)
 	}
 }
 

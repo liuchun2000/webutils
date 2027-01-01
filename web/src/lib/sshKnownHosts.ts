@@ -6,8 +6,8 @@ import { normalizeHost } from './sshHistory'
 
 const LEGACY_STORAGE_KEY = 'webutils.ssh.knownHosts'
 const FINGERPRINT_RE = /SHA256:[A-Za-z0-9+/=]+/
-const CURRENT_RE = /当前指纹：\s*(SHA256:[A-Za-z0-9+/=]+)/
-const EXPECTED_RE = /此前信任：\s*(SHA256:[A-Za-z0-9+/=]+)/
+const CURRENT_RE = /current fingerprint:\s*(SHA256:[A-Za-z0-9+/=]+)/
+const EXPECTED_RE = /previously trusted:\s*(SHA256:[A-Za-z0-9+/=]+)/
 
 export interface HostKeyChallenge {
   kind: 'changed' | 'mismatch'
@@ -27,11 +27,11 @@ export function knownHostKey(host: string, port: number): string {
 export function parseHostKeyChallenge(message: string): HostKeyChallenge | null {
   const actual = CURRENT_RE.exec(message)?.[1]
   if (!actual) return null
-  if (message.includes('已变更')) {
+  if (message.includes('host key changed')) {
     const expected = EXPECTED_RE.exec(message)?.[1]
     return expected ? { kind: 'changed', expected, actual } : null
   }
-  if (message.includes('不匹配')) return { kind: 'mismatch', actual }
+  if (message.includes('host key mismatch')) return { kind: 'mismatch', actual }
   return null
 }
 

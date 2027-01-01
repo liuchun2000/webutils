@@ -82,7 +82,7 @@ func TestVerifyHostKeyTofuAndChange(t *testing.T) {
 		t.Fatalf("same fingerprint: %v", err)
 	}
 	err := VerifyHostKey("example.com", 22, "", keyB)
-	if err == nil || !strings.Contains(err.Error(), "已变更") || !strings.Contains(err.Error(), fpA) || !strings.Contains(err.Error(), fpB) {
+	if err == nil || !strings.Contains(err.Error(), "host key changed") || !strings.Contains(err.Error(), fpA) || !strings.Contains(err.Error(), fpB) {
 		t.Fatalf("changed fingerprint error = %v, want old and new fingerprints", err)
 	}
 	if got := readStoredKeys(t, path)["example.com:22"]; got != fpA {
@@ -103,7 +103,7 @@ func TestVerifyHostKeyExplicit(t *testing.T) {
 	fp := ssh.FingerprintSHA256(key)
 	other := ssh.FingerprintSHA256(testPublicKey(t, 4))
 
-	if err := VerifyHostKey("host", 2222, other, key); err == nil || !strings.Contains(err.Error(), "不匹配") || !strings.Contains(err.Error(), fp) {
+	if err := VerifyHostKey("host", 2222, other, key); err == nil || !strings.Contains(err.Error(), "host key mismatch") || !strings.Contains(err.Error(), fp) {
 		t.Fatalf("mismatch error = %v", err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -151,12 +151,33 @@ func TestKnownHostsCorruptFileAndCopy(t *testing.T) {
 		t.Fatalf("corrupt file returned keys: %v", keys)
 	}
 	key := testPublicKey(t, 5)
+	// 损坏的信任库必须显式报错，不能静默降级为 TOFU 重新信任任意主机密钥。
+	if err := VerifyHostKey("host", 22, "", key); err == nil || !strings.Contains(err.Error(), "corrupted") {
+		t.Fatalf("VerifyHostKey with corrupt store error = %v, want corrupted-file error", err)
+	}
+	// 修复文件后可正常 TOFU 写入，且 KnownHosts 返回独立副本。
+	if err := os.WriteFile(path, []byte(`{"version":1,"keys":{}}`), knownHostsFilePerm); err != nil {
+		t.Fatal(err)
+	}
 	if err := VerifyHostKey("host", 22, "", key); err != nil {
-		t.Fatalf("TOFU after corrupt file: %v", err)
+		t.Fatalf("TOFU after repairing store: %v", err)
 	}
 	keys = KnownHosts()
 	keys["host:22"] = "SHA256:TAMPERED"
 	if got := KnownHosts()["host:22"]; got != ssh.FingerprintSHA256(key) {
 		t.Fatalf("KnownHosts returned shared map: %q", got)
+	}
+}
+
+func TestKnownHostsUnsupportedVersionRejected(t *testing.T) {
+	path := useTempKnownHosts(t)
+	if err := os.MkdirAll(filepath.Dir(path), knownHostsDirPerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"version":99,"keys":{}}`), knownHostsFilePerm); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyHostKey("host", 22, "", testPublicKey(t, 6)); err == nil || !strings.Contains(err.Error(), "unsupported version") {
+		t.Fatalf("VerifyHostKey with unsupported version = %v", err)
 	}
 }

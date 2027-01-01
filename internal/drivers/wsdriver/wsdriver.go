@@ -2,6 +2,7 @@ package wsdriver
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -11,13 +12,19 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/liuchun2000/webutils/internal/driverutil"
 	"github.com/liuchun2000/webutils/internal/netproxy"
 	"github.com/liuchun2000/webutils/internal/session"
 )
 
 type Driver struct{}
 
-const maxHeartbeatMs = 3_600_000
+const maxHeartbeatMs = driverutil.MaxTimeoutMs
+
+// writeWait 是单次 WS 帧写出的上限。gorilla 默认不设写 deadline，
+// 对端不读导致发送缓冲写满时会一直阻塞并持住 writeMu（连带卡住 Close）。
+// 声明为变量便于单测注入更短的值。
+var writeWait = 10 * time.Second
 
 // dialTimeout 是 session.create 阶段「代理拨号 + WS 协议握手」的上限。
 // 网关 ctx 有 120s deadline，不显式收紧会让静默代理把连接挂到两分钟。
@@ -38,6 +45,7 @@ func (d *Driver) Describe() session.Description {
 			{Name: "heartbeatMessage", Type: "string"},
 			{Name: "heartbeatResponse", Type: "string"},
 			{Name: "showHeartbeat", Type: "boolean", Default: false},
+			{Name: "skipTlsVerify", Type: "boolean", Default: false},
 			session.ProxyConfigFields(),
 		},
 	}
@@ -51,6 +59,7 @@ type Config struct {
 	HeartbeatMessage  string            `json:"heartbeatMessage"`
 	HeartbeatResponse string            `json:"heartbeatResponse"`
 	ShowHeartbeat     bool              `json:"showHeartbeat"`
+	SkipTLSVerify     bool              `json:"skipTlsVerify"`
 	Proxy             netproxy.Config   `json:"proxy"`
 }
 
@@ -94,6 +103,10 @@ func (d *Driver) Open(ctx context.Context, id string, raw json.RawMessage, emit 
 	dialer, err := netproxy.WebsocketDialer(cfg.Proxy)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.SkipTLSVerify {
+		// #nosec G402 -- 用户显式选择跳过证书校验（调试自签名或内网 wss 目标）
+		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
 	conn, _, err := dialer.DialContext(ctx, cfg.URL, header)
 	if err != nil {
@@ -155,6 +168,7 @@ func (s *Session) Send(_ context.Context, raw json.RawMessage) error {
 func (s *Session) write(kind int, payload []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	_ = s.c.SetWriteDeadline(time.Now().Add(writeWait))
 	return s.c.WriteMessage(kind, payload)
 }
 func (s *Session) readLoop() {
@@ -294,6 +308,7 @@ func (s *Session) Close() error {
 	s.once.Do(func() {
 		close(s.done)
 		s.writeMu.Lock()
+		_ = s.c.SetWriteDeadline(time.Now().Add(writeWait))
 		err = s.c.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
 		s.writeMu.Unlock()
 		_ = s.c.Close()

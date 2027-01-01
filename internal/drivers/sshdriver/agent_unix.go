@@ -14,11 +14,11 @@ import (
 func openAgentConn() (io.ReadWriteCloser, error) {
 	sock := os.Getenv("SSH_AUTH_SOCK")
 	if sock == "" {
-		return nil, fmt.Errorf("ssh-agent 不可用：未设置 SSH_AUTH_SOCK")
+		return nil, fmt.Errorf("ssh-agent unavailable: SSH_AUTH_SOCK is not set")
 	}
 	conn, err := net.DialTimeout("unix", sock, agentDialTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("连接 ssh-agent 失败：%w", err)
+		return nil, fmt.Errorf("failed to connect to ssh-agent: %w", err)
 	}
 	return conn, nil
 }

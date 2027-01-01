@@ -67,7 +67,7 @@
 - **主动关闭**：`session.close` 会触发一条 `close` 事件，用于前端复位按钮；驱动无需再上报 `close`。
 - **被动断开**：驱动检测到远端退出或链路中断时上报一次 `close`，`Manager` 先转发事件再回收会话。MQTT 开启自动重连时不上报 `close`，改以 `{"linkState":"down"|"up"}` 的 `message` 事件驱动状态条，会话与按钮保持；驱动在重连成功后重新下发该会话已订阅的主题。
 - **早到事件**：驱动在 `Open` 返回前发出的事件由 `Manager` 暂存，在 `open` 事件之后按序转发。
-- **SSH 主机密钥**：`config.hostKeyFingerprint` 非空时严格比对，通过后登记到共享信任库；为空时按 TOFU 自动记住首次指纹，变更时返回 `SSH 主机指纹已变更；此前信任：<旧指纹>；当前指纹：<新指纹>` 并拒绝连接，显式传入新指纹可完成更新。
+- **SSH 主机密钥**：`config.hostKeyFingerprint` 非空时严格比对，通过后登记到共享信任库；为空时按 TOFU 自动记住首次指纹，变更时返回 `SSH host key changed; previously trusted: <旧指纹>; current fingerprint: <新指纹>` 并拒绝连接，显式传入新指纹可完成更新；指纹不匹配返回 `SSH host key mismatch; current fingerprint: <指纹>`；信任库文件损坏或版本不受支持时直接返回错误，不会静默重新信任。
 - **WS 帧类型**：`session.send` 的 `data` 默认 `{"message":"..."}` 发送文本帧；`{"binary":true,"base64":"..."}` 发送二进制帧（`base64` 为标准 Base64，可为空帧）。二进制帧的 `frame` 与 `message` 事件（`out`/`in`）均带 `binary:true`、`base64` 与 `bytes`（仅 `frame`），前端按 `base64: ...` 展示。
 
 ## 限制与超时
@@ -75,6 +75,10 @@
 - 单个 WS 帧读上限 32MB；每次 RPC 调用的服务端 ctx 上限为 120s，HTTP/TCP 请求带 `timeoutMs` 时由驱动派生独立 ctx，最长可到 1 小时。
 - 服务端每 54s 发送一次 WebSocket Ping，60s 未收到 Pong 则判定连接失效。
 - 前端在 WS 断开后每 1.5s 重连一次；断线时清空运行时会话与流数据，不恢复旧会话（浏览器本地保存的设置与凭据按约定保留）。
-- 驱动侧的超时各不相同：HTTP 默认 30s、TCP 默认 5s，HTTP / TCP / UDP 的 `timeoutMs` 与 WS 的 `heartbeatMs` 上限均为 1 小时；UDP 的 `timeoutMs` 同时约束 DNS 解析/拨号与响应等待。
+- 驱动侧的超时各不相同：HTTP 默认 30s、TCP 默认 5s、UDP 默认 3s，HTTP / TCP / UDP 的 `timeoutMs` 与 WS 的 `heartbeatMs` 上限均为 1 小时（统一由 `driverutil.ResolveTimeout` 校验与换算）；UDP 的 `timeoutMs` 同时约束 DNS 解析/拨号与响应等待。
+- HTTP 的响应事件 `data.headers` 为 `名称 -> []string`；请求 `data.headers` 的值可为字符串或字符串数组，用于保留重复头。二进制或非 UTF-8 响应体返回 `binary: true` 与 `bodyBase64`（原始字节的 Base64，`body` 为空），`sizeBytes` 为实际收到的响应体字节数。请求可带 `multipart` 字段数组（`name`、文本 `value`，或文件 `fileName` + `base64`/`contentType`）构造 `multipart/form-data`：存在时忽略 `body`，`Content-Type` 由驱动生成并覆盖手填值。请求可带 `stream: true` 开启流式响应：响应头到达时先推送 `{"stream":"start","status":200,"statusText":"200 OK","headers":{...},"finalUrl":"..."}`，随后按约 16KB 分块推送 `{"stream":"chunk","base64":"...","bytes":16384}`（内容始终 Base64，避免分块切断 UTF-8），结束时仍推送一条不带 `stream` 字段的完整 `Response` 事件（含 `body` / `bodyBase64`、`sizeBytes`、`durationMs`、`truncated`、`readError`），作为权威结果；流式分块与最终响应同受 4MB 上限约束。HTTP 会话关闭（`session.close` 或 WS 断开）会取消该会话进行中的请求。
+- UDP 探测请求载荷用 `payload`（文本）或 `binary: true` + `base64`（原始字节）；响应事件中文本响应带 `payload`，非 UTF-8 或含 NUL 的响应带 `binary: true`、`base64` 与 `bytes`（不含 `payload`）。
+- MQTT 的 `publish` 在 3.1/3.1.1 与 5.0 都支持 `binary: true` + `base64` 载荷；5.0 的 `subscribe` / `publish` 支持 `properties` 对象（`contentType`、`responseTopic`、`correlationData`、`messageExpiry`、`payloadFormat`、`userProperties: [{key,value}]`，订阅只支持 `userProperties`），收到含属性的消息时事件带同一结构的 `properties`；3.1/3.1.1 携带非空 `properties` 返回错误。所有收发消息事件都带 `bytes`，二进制消息以 `binary: true` + `base64` 表示（不含 `payload`）。
+- 错误文案统一为英文（校验失败、连接失败、事件 `error` 载荷等）；界面标签与协议名仍为中文展示。
 
 `cmd/e2etest` 提供了一条基于同一协议栈的最小冒烟测试（ping → info → 创建 HTTP 会话 → 请求 `/api/info` → 等待事件），默认连接 `ws://127.0.0.1:8421/ws`，可用 `-url` 指定其他地址，HTTP 闭环目标从 WS 地址推导。

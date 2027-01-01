@@ -4,6 +4,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -11,8 +13,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	assets "github.com/liuchun2000/webutils"
@@ -36,7 +41,19 @@ func main() {
 	open := flag.Bool("open", false, "open browser after start")
 	flag.Parse()
 
+	if *port < 1 || *port > 65535 {
+		log.Fatalf("invalid -port %d: must be between 1 and 65535", *port)
+	}
+	if *host == "" {
+		log.Fatal("invalid -host: must not be empty")
+	}
+
 	addr := net.JoinHostPort(*host, strconv.Itoa(*port))
+	if !isLoopbackHost(*host) {
+		// 本工具没有鉴权与 Origin 校验，绑定到非回环地址会把控制面暴露给其他主机；
+		// 只警告不阻止，由用户自行承担局域网暴露的风险。
+		log.Printf("WARNING: binding to %s exposes webutils to other network hosts; it has no authentication. Use -host 127.0.0.1 unless you accept that risk.", *host)
+	}
 
 	// 驱动注册：新增协议时在此追加一行
 	reg := session.NewRegistry()
@@ -63,13 +80,63 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	url := fmt.Sprintf("http://localhost:%d/", *port)
+	url := fmt.Sprintf("http://%s/", net.JoinHostPort(displayHost(*host), strconv.Itoa(*port)))
 	log.Printf("webutils serving at %s", url)
 
 	if *open {
 		go openBrowser(url)
 	}
-	log.Fatal(srv.ListenAndServe())
+
+	// 收到 Ctrl-C / SIGTERM 时关闭 WS 连接并回收活跃会话；
+	// 端口占用等启动失败直接打印可操作的提示并退出。
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.ListenAndServe() }()
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("failed to serve on %s: %v (the port may be in use; choose another with -port or WEBUTILS_PORT)", addr, err)
+		}
+	case <-sigCtx.Done():
+		log.Printf("shutting down")
+		gw.Shutdown()
+		mgr.CloseAll()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}
+}
+
+// isLoopbackHost 判断绑定地址是否只接受本机访问。
+// localhost 与回环 IP（127.0.0.0/8、::1）视为回环；通配地址 0.0.0.0、::、
+// 局域网 IP 与普通主机名都按对外暴露处理。
+func isLoopbackHost(host string) bool {
+	h := trimHostBrackets(host)
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// displayHost 选择启动日志里展示的访问主机：通配绑定用 localhost 便于本机直接打开，
+// 指定具体地址时用用户给定的地址。
+func displayHost(host string) string {
+	h := trimHostBrackets(host)
+	if h == "0.0.0.0" || h == "::" {
+		return "localhost"
+	}
+	return h
+}
+
+// trimHostBrackets 去掉 IPv6 字面量外层的方括号，便于 net.ParseIP 识别。
+func trimHostBrackets(host string) string {
+	h := strings.TrimSpace(host)
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		return h[1 : len(h)-1]
+	}
+	return h
 }
 
 // portFromEnvOr 读取 WEBUTILS_PORT，无效时用默认值。

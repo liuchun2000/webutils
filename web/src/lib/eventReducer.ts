@@ -2,6 +2,7 @@
 // 状态转换集中在此，store.ts 只负责订阅 RPC 与写入 zustand；
 // 各协议的专属归约逻辑由 drivers/registry.ts 按驱动名注册。
 import type { SessionEvent } from './rpc'
+import { base64ToBytes } from './base64'
 
 export interface LogEntry {
   id: number
@@ -34,12 +35,23 @@ export interface LinkDownNotice {
   time: string
 }
 
+export interface MqttUserProperty {
+  key: string
+  value: string
+}
+
 export interface MqttMessageEntry {
   id: number
   time: string
   direction: 'in' | 'out' | 'none'
   topic?: string
   payload?: string
+  // 二进制载荷不走 payload，改由 base64 无损回传；bytes 为原始字节数。
+  binary?: boolean
+  base64?: string
+  bytes?: number
+  // MQTT 5.0 消息属性（contentType、responseTopic、userProperties 等）。
+  properties?: Record<string, unknown>
   qos?: number
   retain?: boolean
   action?: string
@@ -58,11 +70,45 @@ export interface StreamEntry {
 export interface HttpResponseData {
   status: number
   statusText: string
-  headers: Record<string, string>
+  headers: Record<string, string[]>
   body: string
+  // 二进制响应由后端以 Base64 传输，body 为空；bodyBase64 解码后即原始字节。
+  bodyBase64?: string
+  binary?: boolean
+  sizeBytes?: number
   durationMs: number
   finalUrl?: string
   truncated?: boolean
+  readError?: string
+}
+
+// 流式响应的进行中状态：响应头到达后即展示，响应体分块累积为 UTF-8 预览文本，
+// 完整响应事件到达后被 ResponsePanel 的权威结果替换。
+// chunks 保留已收到的原始分块字节（服务端最多下发 4MB），供流式过程中导出文件；
+// text 只是受预览上限截断的展示文本。
+export interface HttpStreamingState {
+  status: number
+  statusText: string
+  headers: Record<string, string[]>
+  finalUrl: string
+  text: string
+  bytes: number
+  previewTruncated: boolean
+  chunks: Uint8Array[]
+}
+
+// 已发出的 HTTP 请求信息：响应事件到达时用于拼装历史条目。
+export interface HttpPendingRequest {
+  method: string
+  url: string
+}
+
+export interface HttpHistoryEntry {
+  id: number
+  time: string
+  method: string
+  url: string
+  response: HttpResponseData
 }
 
 // 事件处理涉及的 zustand 状态切片，与具体事件源解耦，便于单测。
@@ -73,6 +119,10 @@ export interface EventSlice {
   httpSessionId: string | null
   httpSessionProxyKey: string | null
   lastResponse: HttpResponseData | null
+  httpStreaming: HttpStreamingState | null
+  httpHistory: HttpHistoryEntry[]
+  httpPendingRequest: HttpPendingRequest | null
+  httpSelectedId: number | null
   lastDisconnect: DisconnectNotice | null
   linkDown: LinkDownNotice | null
   stream: StreamEntry[]
@@ -91,6 +141,8 @@ export interface EventContext {
   pushLog: (logs: LogEntry[], entry: Omit<LogEntry, 'id' | 'time'>) => LogEntry[]
   emitSshOutput: (text: string) => void
   timeString: (date?: Date) => string
+  // 流式 HTTP 响应的 UTF-8 流式解码器；每个 stream=start 重置，避免跨块切断多字节字符。
+  httpStreamDecoder: TextDecoder
 }
 
 export function createEventContext(opts: {
@@ -109,11 +161,24 @@ export function createEventContext(opts: {
     }].slice(-MAX_LOGS),
     emitSshOutput: opts.emitSshOutput,
     timeString: (date) => (date ?? new Date()).toLocaleTimeString(),
+    httpStreamDecoder: new TextDecoder(),
   }
 }
 
 export const MAX_LOGS = 500
 export const MAX_MESSAGES = 1000
+export const MAX_HTTP_HISTORY = 50
+// 历史响应保留的总内容上限（按文本长度 / Base64 长度估算），避免多次大响应
+// 堆在浏览器内存里；超过时丢最旧的条目，但始终保留最新一条。
+export const MAX_HTTP_HISTORY_CHARS = 16 * 1024 * 1024
+// 流式预览只保留前 128K 字符，避免慢速大响应把预览 DOM 无限撑大；
+// 完整内容仍以最终响应为准。
+export const MAX_HTTP_STREAM_PREVIEW_CHARS = 128 * 1024
+
+function historyEntryChars(entry: HttpHistoryEntry): number {
+  const response = entry.response
+  return response.bodyBase64 ? response.bodyBase64.length : (response.body?.length ?? 0)
+}
 
 export function emptyEventSlice(): EventSlice {
   return {
@@ -123,6 +188,10 @@ export function emptyEventSlice(): EventSlice {
     httpSessionId: null,
     httpSessionProxyKey: null,
     lastResponse: null,
+    httpStreaming: null,
+    httpHistory: [],
+    httpPendingRequest: null,
+    httpSelectedId: null,
     lastDisconnect: null,
     linkDown: null,
     stream: [],
@@ -135,8 +204,19 @@ export function clearSessionRuntime(): Pick<EventSlice, 'activeSessionId' | 'str
   return { activeSessionId: null, stream: [], frames: [], mqttMessages: [] }
 }
 
-export function clearHttpRuntime(): Pick<EventSlice, 'httpSessionId' | 'httpSessionProxyKey' | 'lastResponse'> {
-  return { httpSessionId: null, httpSessionProxyKey: null, lastResponse: null }
+export function clearHttpRuntime(): Pick<
+  EventSlice,
+  'httpSessionId' | 'httpSessionProxyKey' | 'lastResponse' | 'httpStreaming' | 'httpHistory' | 'httpPendingRequest' | 'httpSelectedId'
+> {
+  return {
+    httpSessionId: null,
+    httpSessionProxyKey: null,
+    lastResponse: null,
+    httpStreaming: null,
+    httpHistory: [],
+    httpPendingRequest: null,
+    httpSelectedId: null,
+  }
 }
 
 export interface DriverEventHandlers {
@@ -188,16 +268,92 @@ export function reduceSessionEvent(
 
 export const reduceHttpEvent: DriverEventHandlers = {
   onEvent: (s, e, ctx) => {
+    // 只接收当前 HTTP 会话的事件：取消、重建会话或断线后旧会话迟到的响应
+    // 不能覆盖现有响应/历史，也不能让已取消的请求重新填回面板。
+    if (e.sessionId !== s.httpSessionId) return s
     if (e.type === 'message') {
+      const raw = (e.data ?? {}) as Partial<HttpResponseData> & { stream?: string; base64?: string }
+      // 流式模式：start 先展示状态与 Headers，chunk 累积预览；完整响应到达后
+      // 走下面的常规路径写入历史并清空 httpStreaming，保证历史与对比数据完整。
+      if (raw.stream === 'start') {
+        ctx.httpStreamDecoder = new TextDecoder()
+        return {
+          ...s,
+          httpStreaming: {
+            status: raw.status ?? 0,
+            statusText: raw.statusText ?? '',
+            headers: raw.headers ?? {},
+            finalUrl: raw.finalUrl ?? '',
+            text: '',
+            bytes: 0,
+            previewTruncated: false,
+            chunks: [],
+          },
+        }
+      }
+      if (raw.stream === 'chunk') {
+        const current = s.httpStreaming
+        if (!current) return s
+        let bytes: Uint8Array = new Uint8Array(0)
+        if (raw.base64) {
+          try {
+            bytes = base64ToBytes(raw.base64)
+          } catch {
+            return s
+          }
+        }
+        const piece = ctx.httpStreamDecoder.decode(bytes, { stream: true })
+        const bytesTotal = current.bytes + bytes.length
+        let text = current.text + piece
+        let previewTruncated = current.previewTruncated
+        if (text.length > MAX_HTTP_STREAM_PREVIEW_CHARS) {
+          text = text.slice(0, MAX_HTTP_STREAM_PREVIEW_CHARS)
+          previewTruncated = true
+        }
+        return {
+          ...s,
+          httpStreaming: {
+            ...current,
+            text,
+            bytes: bytesTotal,
+            previewTruncated,
+            chunks: bytes.length > 0 ? [...current.chunks, bytes] : current.chunks,
+          },
+        }
+      }
+      const response = e.data as HttpResponseData
+      const pending = s.httpPendingRequest
+      const entry: HttpHistoryEntry = {
+        id: ctx.nextId(),
+        time: ctx.timeString(new Date(e.time)),
+        method: pending?.method ?? '',
+        url: pending?.url || response.finalUrl || '',
+        response,
+      }
+      const history = [...s.httpHistory, entry].slice(-MAX_HTTP_HISTORY)
+      let totalChars = history.reduce((sum, item) => sum + historyEntryChars(item), 0)
+      while (history.length > 1 && totalChars > MAX_HTTP_HISTORY_CHARS) {
+        totalChars -= historyEntryChars(history[0])
+        history.shift()
+      }
       return {
         ...s,
-        lastResponse: e.data as HttpResponseData,
+        lastResponse: response,
+        httpStreaming: null,
+        httpSelectedId: entry.id,
+        httpHistory: history,
+        httpPendingRequest: null,
         logs: ctx.pushLog(s.logs, { kind: 'event', text: 'HTTP 响应', detail: JSON.stringify(e.data) }),
       }
     }
     if (e.type === 'error') {
       const msg = (e.data as { message?: string })?.message ?? 'unknown error'
-      return { ...s, logs: ctx.pushLog(s.logs, { kind: 'error', text: `http 错误: ${msg}` }) }
+      return {
+        ...s,
+        httpStreaming: null,
+        httpPendingRequest: null,
+        logs: ctx.pushLog(s.logs, { kind: 'error', text: `http error: ${msg}` }),
+      }
     }
     return s
   },

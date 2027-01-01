@@ -5,6 +5,8 @@ import { buildSshAuthConfig, normalizeSshAuthMethod } from '../lib/sshAuthConfig
 import { EMPTY_SAVED_PASSWORDS, updateSavedPasswords } from '../lib/sshSavedPasswords'
 import { rpc } from '../lib/rpc'
 import { toProxyPayload } from '../lib/proxy'
+import { parseSingleHeaderLines } from '../lib/headerLines'
+import { normalizeBase64 } from '../lib/base64'
 import { buildWsSendPayload } from '../lib/wsSend'
 import { ProxyFields, useProxyState } from './ProxyFields'
 import ConnectionStatus from './ConnectionStatus'
@@ -88,10 +90,13 @@ export default function ProtocolConsole() {
   const [heartbeatMessage, setHeartbeatMessage] = useSavedValue('ws.heartbeatMessage', 'ping')
   const [heartbeatResponse, setHeartbeatResponse] = useSavedValue('ws.heartbeatResponse', 'pong')
   const [showHeartbeat, setShowHeartbeat] = useSavedValue('ws.showHeartbeat', false)
+  const [wsSkipTlsVerify, setWsSkipTlsVerify] = useSavedValue('ws.skipTlsVerify', false)
+  const [wsHeaders, setWsHeaders] = useSavedValue('ws.headers', '')
   const [wsLocalEcho, setWsLocalEcho] = useSavedValue('ws.localEcho', true)
   const [wsMode, setWsMode] = useSavedValue<'message' | 'shell'>('ws.mode', 'message')
   const [wsBinary, setWsBinary] = useSavedValue('ws.binary', false)
   const [payload, setPayload] = useSavedValue(`${protocol}.payload`, '')
+  const [udpBinary, setUdpBinary] = useSavedValue('udp.binary', false)
   const [timeoutMs, setTimeoutMs] = useSavedValue(`${protocol}.timeoutMs`, '3000')
   const [input, setInput] = useState('')
   const [paramsOpen, setParamsOpen] = useState(true)
@@ -119,7 +124,7 @@ export default function ProtocolConsole() {
     try {
       if (protocol === 'ws') {
         const normalized = /^wss?:\/\//i.test(url) ? url : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${url}`
-        await createSession('ws', { url: normalized, mode: wsMode, heartbeatMs: Number(heartbeatMs) || 0, heartbeatMessage, heartbeatResponse, showHeartbeat, proxy: toProxyPayload(proxyState) })
+        await createSession('ws', { url: normalized, mode: wsMode, heartbeatMs: Number(heartbeatMs) || 0, heartbeatMessage, heartbeatResponse, showHeartbeat, skipTlsVerify: wsSkipTlsVerify, headers: parseSingleHeaderLines(wsHeaders), proxy: toProxyPayload(proxyState) })
       } else {
         const proxy = toProxyPayload(proxyState)
         const key = knownHostKey(host, Number(port))
@@ -183,10 +188,19 @@ export default function ProtocolConsole() {
   const probe = async () => {
     setBusy(true); setError('')
     try {
+      const probeData: Record<string, unknown> = { host, port: Number(port), timeoutMs: Number(timeoutMs) }
+      if (protocol === 'udp' && udpBinary) {
+        const normalized = normalizeBase64(payload)
+        if (normalized === null) { setError('binary content must be valid Base64 text'); return }
+        probeData.binary = true
+        probeData.base64 = normalized
+      } else {
+        probeData.payload = payload
+      }
       // TCP 驱动在 Open 阶段解析代理；UDP 不支持代理，不传该字段。
       const sessionConfig = protocol === 'tcp' ? { proxy: toProxyPayload(proxyState) } : {}
       const sid = await createSession(protocol, sessionConfig)
-      await sendSession(sid, { host, port: Number(port), payload, timeoutMs: Number(timeoutMs) })
+      await sendSession(sid, probeData)
       // 探测结果由异步事件推送，关闭会话时保留 stream，否则结果会被清空。
       await closeSession(sid, true)
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
@@ -264,7 +278,10 @@ export default function ProtocolConsole() {
     {isProbe ? <div className="flex flex-wrap items-end gap-2">
       <Field label="主机"><input value={host} onChange={e => setHost(e.target.value)} className={inputClass} /></Field>
       <Field label="端口"><input type="number" min="1" max="65535" value={port} onChange={e => setPort(e.target.value)} className={`${inputClass} w-24`} /></Field>
-      {protocol === 'udp' && <Field label="探测报文"><input value={payload} onChange={e => setPayload(e.target.value)} className={`${inputClass} w-48`} /></Field>}
+      {protocol === 'udp' && <>
+        <Field label="探测报文"><input value={payload} onChange={e => setPayload(e.target.value)} placeholder={udpBinary ? 'Base64 内容…' : ''} className={`${inputClass} w-48`} /></Field>
+        <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input type="checkbox" checked={udpBinary} onChange={e => setUdpBinary(e.target.checked)} />二进制</label>
+      </>}
       <Field label="等待 (ms)"><input type="number" value={timeoutMs} onChange={e => setTimeoutMs(e.target.value)} className={`${inputClass} w-24`} /></Field>
       <button onClick={probe} disabled={busy} className={primaryClass}>{busy ? '探测中…' : '开始探测'}</button>
       {protocol === 'tcp' && <ProxyFields state={proxyState} setters={proxySetters} summary="启用代理（TCP 经 CONNECT / SOCKS5 隧道）" />}
@@ -274,6 +291,8 @@ export default function ProtocolConsole() {
       <Field label="心跳周期 (ms)"><input disabled={connected} type="number" min="0" value={heartbeatMs} onChange={e => setHeartbeatMs(e.target.value)} className={`${inputClass} w-28`} /></Field>
       <Field label="心跳内容"><input disabled={connected} value={heartbeatMessage} onChange={e => setHeartbeatMessage(e.target.value)} className={`${inputClass} w-28`} /></Field>
       <Field label="心跳响应屏蔽文本"><input disabled={connected} value={heartbeatResponse} onChange={e => setHeartbeatResponse(e.target.value)} className={`${inputClass} w-28`} /></Field>
+      <Field label="握手 Headers（每行 key: value）"><textarea disabled={connected} value={wsHeaders} onChange={e => setWsHeaders(e.target.value)} rows={1} spellCheck={false} placeholder="Authorization: Bearer …" className="h-9 w-56 resize-none rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-teal-700 disabled:bg-zinc-100" /></Field>
+      <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input disabled={connected} type="checkbox" checked={wsSkipTlsVerify} onChange={e => setWsSkipTlsVerify(e.target.checked)} />跳过 TLS 校验</label>
       {wsMode === 'shell' ? <><label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input type="checkbox" checked={wsLocalEcho} onChange={e => setWsLocalEcho(e.target.checked)} />本地回显</label><span className="flex h-9 items-center px-1 text-xs text-zinc-500">Shell 模式固定屏蔽心跳及响应</span></> : <label className="flex h-9 items-center gap-1.5 px-1 text-xs text-zinc-600"><input disabled={connected} type="checkbox" checked={showHeartbeat} onChange={e => setShowHeartbeat(e.target.checked)} />显示心跳及响应</label>}
       <button onClick={connected ? disconnect : () => void connect()} disabled={busy} className={primaryClass}>{connected ? '断开' : '连接'}</button>
       <ProxyFields state={proxyState} setters={proxySetters} disabled={connected} summary="启用代理（WS 经 CONNECT / SOCKS5 隧道）" />
@@ -297,7 +316,7 @@ export default function ProtocolConsole() {
                     const file = e.target.files?.[0]
                     e.target.value = ''
                     if (!file) return
-                    try { setPrivateKey(await file.text()) } catch { setError('读取私钥文件失败') }
+                    try { setPrivateKey(await file.text()) } catch { setError('failed to read private key file') }
                   }} />
                 </label>
                 <span className="text-zinc-400">仅保留在当前页面内存，不保存</span>

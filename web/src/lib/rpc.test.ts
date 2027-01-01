@@ -94,7 +94,7 @@ describe('RpcClient', () => {
 
     const aborted = rpc.call('info')
     ws.close()
-    await expect(aborted).rejects.toThrow('WebSocket 连接已断开')
+    await expect(aborted).rejects.toThrow('WebSocket connection closed')
 
     const queued = rpc.call('ping')
     expect(FakeWebSocket.instances).toHaveLength(2)
@@ -136,7 +136,7 @@ describe('RpcClient', () => {
     vi.advanceTimersByTime(14_999)
     expect(FakeWebSocket.instances).toHaveLength(1)
     vi.advanceTimersByTime(1)
-    await expect(waiting).rejects.toThrow('WebSocket 连接超时')
+    await expect(waiting).rejects.toThrow('WebSocket connection timed out')
 
     const ws = latestSocket()
     ws.open()
@@ -144,7 +144,7 @@ describe('RpcClient', () => {
     vi.advanceTimersByTime(CALL_TIMEOUT_MS - 1)
     expect(ws.sent).toHaveLength(1)
     vi.advanceTimersByTime(1)
-    await expect(inflight).rejects.toThrow('WebSocket 请求超时')
+    await expect(inflight).rejects.toThrow('WebSocket request timed out')
     expect(CALL_TIMEOUT_MS).toBeGreaterThan(3_600_000)
   })
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -19,6 +20,20 @@ type brokerSub struct {
 	topic string
 	qos   byte
 	gen   int
+	user  []UserProperty
+}
+
+type brokerPublish struct {
+	topic           string
+	payload         []byte
+	qos             byte
+	retain          bool
+	contentType     string
+	responseTopic   string
+	correlationData string
+	messageExpiry   *uint32
+	payloadFormat   *byte
+	user            []UserProperty
 }
 
 type brokerConnect struct {
@@ -30,7 +45,8 @@ type brokerConnect struct {
 
 // fakeBroker 是仅供单测使用的极简 MQTT broker：支持 3.1.1 / 5.0 的
 // CONNECT、SUBSCRIBE、UNSUBSCRIBE、PINGREQ 与 QoS 0 PUBLISH，并可主动
-// 断开客户端连接以触发自动重连。
+// 断开客户端连接以触发自动重连。它只记录客户端发布的 PUBLISH 而不回
+// PUBACK，供「重连后不 ACK 时 publish 应按 ctx 超时」的测试使用。
 type fakeBroker struct {
 	listener  net.Listener
 	version   string
@@ -39,8 +55,10 @@ type fakeBroker struct {
 	latestGen int
 	conns     map[int]net.Conn
 	subs      []brokerSub
+	publishes []brokerPublish
 	connects  []brokerConnect
 	subCh     chan brokerSub
+	pubCh     chan brokerPublish
 	connCh    chan int
 }
 
@@ -53,7 +71,7 @@ func startFakeBroker(t *testing.T, version string) *fakeBroker {
 	b := &fakeBroker{
 		listener: l, version: version,
 		conns: make(map[int]net.Conn),
-		subCh: make(chan brokerSub, 64), connCh: make(chan int, 16),
+		subCh: make(chan brokerSub, 64), pubCh: make(chan brokerPublish, 64), connCh: make(chan int, 16),
 	}
 	go b.accept()
 	t.Cleanup(func() { _ = l.Close() })
@@ -83,6 +101,13 @@ func (b *fakeBroker) recordSub(s brokerSub) {
 	b.subs = append(b.subs, s)
 	b.mu.Unlock()
 	b.subCh <- s
+}
+
+func (b *fakeBroker) recordPublish(p brokerPublish) {
+	b.mu.Lock()
+	b.publishes = append(b.publishes, p)
+	b.mu.Unlock()
+	b.pubCh <- p
 }
 
 func (b *fakeBroker) recordConnect(c brokerConnect) {
@@ -201,6 +226,10 @@ func (b *fakeBroker) serveLegacy(c net.Conn, gen int) {
 			if _, err := c.Write([]byte{0xD0, 0x00}); err != nil {
 				return
 			}
+		case *legacyPackets.PublishPacket:
+			b.recordPublish(brokerPublish{
+				topic: p.TopicName, payload: append([]byte(nil), p.Payload...), qos: p.Qos, retain: p.Retain,
+			})
 		case *legacyPackets.DisconnectPacket:
 			return
 		}
@@ -233,9 +262,28 @@ func (b *fakeBroker) serveV5(c net.Conn, gen int) {
 			if _, err := ack.WriteTo(c); err != nil {
 				return
 			}
-			for i, sub := range p.Subscriptions {
-				b.recordSub(brokerSub{topic: sub.Topic, qos: reasons[i], gen: gen})
+			var user []UserProperty
+			if p.Properties != nil {
+				for _, u := range p.Properties.User {
+					user = append(user, UserProperty{Key: u.Key, Value: u.Value})
+				}
 			}
+			for i, sub := range p.Subscriptions {
+				b.recordSub(brokerSub{topic: sub.Topic, qos: reasons[i], gen: gen, user: user})
+			}
+		case *paho5packets.Publish:
+			bp := brokerPublish{topic: p.Topic, payload: append([]byte(nil), p.Payload...), qos: p.QoS, retain: p.Retain}
+			if p.Properties != nil {
+				bp.contentType = p.Properties.ContentType
+				bp.responseTopic = p.Properties.ResponseTopic
+				bp.correlationData = string(p.Properties.CorrelationData)
+				bp.messageExpiry = p.Properties.MessageExpiry
+				bp.payloadFormat = p.Properties.PayloadFormat
+				for _, u := range p.Properties.User {
+					bp.user = append(bp.user, UserProperty{Key: u.Key, Value: u.Value})
+				}
+			}
+			b.recordPublish(bp)
 		case *paho5packets.Unsubscribe:
 			ack := &paho5packets.Unsuback{PacketID: p.PacketID, Properties: &paho5packets.Properties{}, Reasons: make([]byte, len(p.Topics))}
 			if _, err := ack.WriteTo(c); err != nil {
@@ -251,8 +299,14 @@ func (b *fakeBroker) serveV5(c net.Conn, gen int) {
 	}
 }
 
-// publish 在最新连接上发一条 QoS 0 消息，用于验证重连后确实能继续收消息。
+// publish 在最新连接上发一条 QoS 0 文本消息，用于验证重连后确实能继续收消息。
 func (b *fakeBroker) publish(t *testing.T, topic, payload string) {
+	t.Helper()
+	b.publishBytes(t, topic, []byte(payload), nil)
+}
+
+// publishBytes 在最新连接上向客户端发一条 QoS 0 消息；v5 可携带属性。
+func (b *fakeBroker) publishBytes(t *testing.T, topic string, payload []byte, props *paho5packets.Properties) {
 	t.Helper()
 	b.mu.Lock()
 	var conn net.Conn
@@ -266,7 +320,10 @@ func (b *fakeBroker) publish(t *testing.T, topic, payload string) {
 		t.Fatal("no live broker connection to publish on")
 	}
 	if b.version == "5.0" {
-		pub := &paho5packets.Publish{Topic: topic, Payload: []byte(payload), Properties: &paho5packets.Properties{}}
+		if props == nil {
+			props = &paho5packets.Properties{}
+		}
+		pub := &paho5packets.Publish{Topic: topic, Payload: payload, Properties: props}
 		if _, err := pub.WriteTo(conn); err != nil {
 			t.Fatal(err)
 		}
@@ -279,6 +336,17 @@ func (b *fakeBroker) publish(t *testing.T, topic, payload string) {
 	frame := append([]byte{0x30, byte(len(body))}, body...)
 	if _, err := conn.Write(frame); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func (b *fakeBroker) waitPublish(t *testing.T) brokerPublish {
+	t.Helper()
+	select {
+	case p := <-b.pubCh:
+		return p
+	case <-time.After(3 * time.Second):
+		t.Fatal("broker did not receive a publish")
+		return brokerPublish{}
 	}
 }
 
@@ -343,6 +411,50 @@ func TestAutoReconnectRestoresSubscriptions(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			if b.hasSubAfter("webutils/resub", lastGen) {
 				t.Fatal("unsubscribed topic was restored after reconnect")
+			}
+		})
+	}
+}
+
+// 重连完成后，broker 不返回 PUBACK 时 QoS 1 publish 必须在调用方 ctx 到期时返回，
+// 不能因为重连后的残留状态或库内等待而卡住 RPC。
+func TestPublishAfterReconnectRespectsContextTimeout(t *testing.T) {
+	old := connectTimeout
+	connectTimeout = 3 * time.Second
+	t.Cleanup(func() { connectTimeout = old })
+
+	for _, version := range []string{"3.1.1", "5.0"} {
+		t.Run(version, func(t *testing.T) {
+			b := startFakeBroker(t, version)
+			cfg := fmt.Sprintf(`{"url":%q,"version":%q,"autoReconnect":true,"keepAlive":60}`, b.url(), version)
+			s, err := New().Open(context.Background(), "publish-timeout", []byte(cfg), func(session.Event) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+
+			firstGen := b.waitGen(t, 1)
+			subCtx, subCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer subCancel()
+			if err := s.Send(subCtx, []byte(`{"action":"subscribe","topic":"webutils/pubtimeout","subscribeQos":1}`)); err != nil {
+				t.Fatalf("subscribe: %v", err)
+			}
+			b.waitSub(t, "webutils/pubtimeout", 1, firstGen)
+
+			// 断开后等待自动重连并恢复订阅，确保 publish 发生在重连完成之后。
+			b.dropAll()
+			reconnectedGen := b.waitGen(t, firstGen+1)
+			b.waitSub(t, "webutils/pubtimeout", 1, reconnectedGen)
+
+			sendCtx, sendCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			defer sendCancel()
+			start := time.Now()
+			err = s.Send(sendCtx, []byte(`{"action":"publish","topic":"webutils/pubtimeout","payload":"no-ack","publishQos":1}`))
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("publish after reconnect error = %v, want context deadline exceeded", err)
+			}
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Fatalf("publish blocked for %v after reconnect", elapsed)
 			}
 		})
 	}

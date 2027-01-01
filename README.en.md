@@ -9,9 +9,9 @@ A local network utility suite: a single binary serving a local Web UI. All proto
 - No login: start the binary and open `http://localhost:8421/` in your browser. Page requests via `127.0.0.1` redirect to `localhost` so browser-local data such as SSH connection history is not split across origins.
 - Six pluggable protocol drivers: HTTP/HTTPS, TCP, UDP, WebSocket (`ws`/`wss`), SSH, and MQTT 3.1 / 3.1.1 / 5.0.
 - Optional proxies (`socks5h`, `socks5`, `http` CONNECT, `https` CONNECT) for HTTP, WS, SSH, TCP and MQTT. UDP is direct-only.
-- HTTP console auto-fills from pasted `curl`, `fetch` / Node.js `fetch`, and PowerShell commands; shows final URL, headers, body, and a truncation notice when the response exceeds 4 MB.
-- SSH supports password, PEM/OpenSSH private key (optionally passphrase-protected), and local `ssh-agent`; host keys use TOFU with a server-side trust store and change blocking.
-- WebSocket supports text and binary (Base64) frames, configurable heartbeat, and a frame log; MQTT supports subscriptions, QoS, retained messages, wills, and subscription recovery after automatic reconnect.
+- HTTP console auto-fills from pasted `curl`, `fetch` / Node.js `fetch`, and PowerShell commands; shows final URL, headers (multi-value headers such as `Set-Cookie` are kept separate), body, a truncation notice above 4 MB, and a body read-error warning when a response is cut short. Binary or non-UTF-8 responses (GBK pages, images, compressed data) are returned as Base64 with `binary: true`, previewed as Hex by default with a lossy text toggle, and can be exported as a file with the original bytes (filename from `Content-Disposition`, falling back to the URL basename). Text bodies can be toggled between pretty-printed JSON and raw text, and searched within the response (optional case sensitivity, match count, previous/next navigation with highlighting, up to 500 listed matches). The panel supports request timeout, follow-redirects, skip-TLS-verification, cancel-in-flight, streaming view, and repeated request headers. With streaming view enabled, status and headers appear as soon as they arrive and the body is shown incrementally as a UTF-8 preview (capped at 128 KB; the final complete response remains authoritative); while streaming you can also save the bytes received so far to a file (up to the 4 MB server limit, independent of the preview cap). The Body editor switches between Raw and Multipart: in Multipart mode add text or file fields (files are submitted as Base64 with an optional content type, defaulting to `application/octet-stream`), and the driver generates and overrides `Content-Type: multipart/form-data; boundary=...`. The top bar manages saved request collections (method, URL, headers, body, multipart fields, and request options) and named environments; when an environment is selected, `{{name}}` placeholders in the URL, headers, body, and multipart text fields are substituted before sending (undefined variables block the request with a message; with no environment selected placeholders are sent literally). It keeps the last 50 responses of the HTTP session; pick any entry from the history selector and use Compare to diff status, duration, size, final URL, headers, and body lines against a baseline response (binary bodies are compared by bytes; oversized text prompts to export and compare).
+- SSH supports password, PEM/OpenSSH private key (optionally passphrase-protected), and local `ssh-agent`; host keys use TOFU with a server-side trust store and change blocking. A corrupted or unsupported trust store is reported as an error instead of silently falling back to TOFU.
+- WebSocket supports text and binary (Base64) frames, configurable heartbeat, handshake headers, skip-TLS-verification, and a frame log. UDP probes accept text or Base64 binary payloads and report binary responses losslessly as Base64. MQTT supports subscriptions, QoS, retained messages, wills, binary payloads (Base64) on all versions, and subscription recovery after automatic reconnect; MQTT 5.0 publish/subscribe also support message properties (content type, response topic, correlation data, message expiry, payload format, and user properties), while 3.1/3.1.1 reject non-empty properties with a clear error.
 - Command history, connection history, saved panel parameters, and persistent connection status bars for long-lived sessions.
 
 ## Screenshots
@@ -69,7 +69,7 @@ WEBUTILS_PORT=9000 ./bin/webutils
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-port` | `8421` | Listen port; `WEBUTILS_PORT` is used when the flag is not set |
-| `-host` | `127.0.0.1` | Bind address; `0.0.0.0` exposes the service to your LAN and breaks the local-only privacy model |
+| `-host` | `127.0.0.1` | Bind address; `0.0.0.0` exposes the service to your LAN and breaks the local-only privacy model (non-loopback binds log a warning that authentication is disabled) |
 | `-open` | `false` | Open the browser after starting |
 
 ## Architecture
@@ -105,7 +105,7 @@ Explicit package lists avoid picking up third-party Go files inside `web/node_mo
 webutils is designed for a single local user on loopback (`127.0.0.1`). Token auth and Origin checks would add friction without a real isolation boundary on a loopback interface. See [SECURITY.md](SECURITY.md) for details.
 
 **Where are credentials and SSH host keys stored?**
-Panel parameters, passwords, and histories are convenience storage in browser `localStorage` (plain text); private keys and their passphrases stay in page memory only. SSH host fingerprints are stored server-side in `~/.webutils/ssh_known_hosts.json` (mode `0600`, atomic write) and shared by browser, CLI and RPC clients. Use "清除已保存凭据" in the top bar to clear saved passwords.
+Panel parameters, passwords, and histories are convenience storage in browser `localStorage` (plain text); saved HTTP request collections and environment variables (including any saved multipart file Base64) are stored under `webutils.http.collections`; private keys and their passphrases stay in page memory only. SSH host fingerprints are stored server-side in `~/.webutils/ssh_known_hosts.json` (mode `0600`, atomic write) and shared by browser, CLI and RPC clients. Use "清除已保存凭据" in the top bar to clear saved passwords.
 
 **How do I reset SSH host key trust?**
 Delete `~/.webutils/ssh_known_hosts.json` while the service is stopped, then restart. A changed fingerprint is blocked by default until explicitly confirmed.
@@ -118,7 +118,7 @@ HTTP CONNECT cannot carry UDP, and SOCKS5 UDP requires a separate UDP ASSOCIATE 
 
 ## Roadmap
 
-- Optional MQTT advanced parameters, UDP binary payloads, and HTTP multipart bodies.
 - Ongoing dependency maintenance and release automation improvements.
+- Optional debugging efficiency enhancements.
 
 Licensed under [Apache License 2.0](LICENSE).
